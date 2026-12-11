@@ -1,0 +1,30 @@
+season:
+  target_shards_X: 100
+  max_episodes: 10
+pure_coop:
+  coop_clear_each: 1
+  coop_hero_bonus: 0
+semi_coop:
+  semi_coop_pool: 4
+  mvp_reward: 0
+  assist_reward: 0
+  assist_count: 2
+secret_mission:
+  secret_mission_cap: 1
+versus:
+  versus_win_each: 1
+  versus_lose_delta: 0
+penalties:
+  team_wipe_penalty: 2
+  apply_weakened_flag: true
+catchup_mechanism:
+  consecutive_bottom_episodes: 1
+  guaranteed_bonus: 1
+trust_rules:
+  pact_honored: 20
+  hero_correction: 15
+  pact_betrayed: -35
+  fake_clue_caught: -20
+  cross_episode_decay: 0.85
+  min_trust: -100
+  max_trust: 100

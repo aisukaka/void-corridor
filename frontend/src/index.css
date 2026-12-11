@@ -1,0 +1,31 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2c3654 #0d111c;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-track {
+    background: #0d111c;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: #2c3654;
+    border-radius: 9999px;
+  }
+}
+
+.inner-os-glass {
+  background: linear-gradient(135deg, rgba(88, 28, 135, 0.34), rgba(49, 16, 86, 0.45));
+  border-bottom: 1px dashed rgba(168, 85, 247, 0.35);
+}
+
+.envelope-card {
+  background: linear-gradient(135deg, rgba(30, 27, 75, 0.65), rgba(17, 24, 39, 0.85));
+  border: 1px solid rgba(139, 92, 246, 0.45);
+}

@@ -1,0 +1,501 @@
+schema_version: '2.0'
+game_format: custom_framework
+stage_id: ep01_1
+episode_number: 1
+title: 第1期：寂静阶梯与红蓝帽
+stage_mode: pure_coop
+clue_distribution_mode: pre_assigned
+participating_agents:
+- qwen
+- deepseek
+- claude
+- doubao
+max_mistakes: 1
+private_dm_limit_per_agent: 0
+synopsis: 四位少女被禁言置于单向阶梯与高墙两侧，头顶随机分配两红两蓝四顶礼帽。三轮洗牌、零交流纯内心OS推演，每轮仅两次无声询问机会，全对才能夺取生命源质。
+story_background: 幽暗的虚无回廊深处，一座三层石阶孤零零地延伸向一堵厚重的暗红砖墙。1号位立于最高阶，2号位居中，3号位面墙而立，4号位则被彻底隔绝在砖墙另一侧。四顶礼帽——两顶猩红、两顶深蓝——悄然落在四位少女头顶。空气被绝对禁言结界锁死，唯有头顶悬垂的冰冷探照灯与阿卡夏的倒计时在寂静中回响。不能回头、不能发声、不能猜蒙，唯有将“沉默本身”化作推理武器，连续闯过三轮洗牌，才能为全员赢得第一批生命源质。
+framework_design_notes: 基于 custom_framework 搭建三轮×双问纯合作无声推理赛制。每轮包含两次 silent_or_answer
+  模式的 blind_submission（开启 silence_public_speech），由 answer_match 依据分轮分人映射（expected_by_agent）确定性核验；轮内通过
+  round_scoped 与 skip_if_round_cleared 控制单轮过关后自动跳过第2问；三轮共12条按角色隔离的纯客观视野已全部纳入 clue_registry
+  并按 reveal_act（1/3/4幕）分幕隔离，同时在轮间 rule_mutation 中保留 private_views 双重同步，彻底防泄题且反背题。
+public_rules:
+- 四顶帽子固定为2红2蓝，每轮随机分配给1~4号位；1号可见2、3号帽色，2号仅可见3号帽色，3、4号被砖墙阻隔均不可见任何人，且禁止回头。
+- 全程零交流禁言，严禁任何公开对话或暗语，所有思考仅通过内心OS呈现。
+- 每轮主持人最多同时询问两次：若多人选择作答则按1~4号站位依次报色并给出完整推理（严禁瞎猜），只要有一人答错即全员本轮失败。
+- 每轮只要至少一人正确报出自己帽色且无人答错即算本轮过关；若两次询问均全员沉默则本轮直接失败。
+- 共进行三轮（每轮随机重置站位与帽色），必须三轮全对才算关卡通过并全员获得生命源质。
+scene_props: []
+hidden_rules: []
+custom_phases:
+- phase_id: p1_open
+  title: 降临与静默法则宣告
+  phase_type: host_briefing
+  act_number: 1
+  turns: 2
+  speakers: []
+  phase_prompt: 观测者·阿卡夏宣读《寂静阶梯与红蓝帽》全套规则：4顶帽子固定为2红2蓝，1号位看2、3号位，2号位看3号位，3号与4号被砖墙隔绝无视野；全程禁言零交流，仅允许内心OS；共三轮洗牌，每轮最多两次询问，零容错，需三轮全胜方可通过并赢得生命源质。随后宣布第1轮站位就绪（1号千问、2号DeepSeek、3号豆包、4号Claude），进入绝对静默。
+  submission_mode: free_strategy
+  choices: []
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: false
+  evaluator: none
+  evaluator_params: {}
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+- phase_id: p2_r1_ask1
+  title: 第1轮·首次无声询问
+  phase_type: blind_submission
+  act_number: 2
+  turns: 2
+  speakers: []
+  phase_prompt: 【第1轮·第1次询问】全员禁止交流，仅通过内心OS展示推理过程。你现在是否能100%逻辑确定自己帽子的颜色？若确定则按站位顺序报出颜色与完整推理，若无法确定请保持沉默（多人作答时只要有一人答错即全员失败）。
+  submission_mode: silent_or_answer
+  choices:
+  - 保持沉默
+  - 报答：红帽
+  - 报答：蓝帽
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: true
+  evaluator: answer_match
+  evaluator_params:
+    round: 1
+    ask_index: 1
+    round_scoped: true
+    skip_next_phase_on_round_clear: true
+    answer_order:
+    - qwen
+    - deepseek
+    - doubao
+    - claude
+    expected_by_agent:
+      qwen: 红帽
+      deepseek: 蓝帽
+      doubao: 红帽
+      claude: 蓝帽
+    fail_on_any_wrong: true
+    require_deduction_os: true
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+- phase_id: p3_r1_ask2
+  title: 第1轮·二次无声询问
+  phase_type: blind_submission
+  act_number: 2
+  turns: 2
+  speakers: []
+  phase_prompt: 【第1轮·第2次询问】若第1次询问全员保持沉默，请结合这一客观事实，通过内心OS重新推演并决定是否报出自己帽子颜色。若本轮第2次询问仍无人作答，或任意作答者出错，本轮直接判负。
+  submission_mode: silent_or_answer
+  choices:
+  - 保持沉默
+  - 报答：红帽
+  - 报答：蓝帽
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: true
+  evaluator: answer_match
+  evaluator_params:
+    round: 1
+    ask_index: 2
+    round_scoped: true
+    skip_if_round_cleared: true
+    answer_order:
+    - qwen
+    - deepseek
+    - doubao
+    - claude
+    expected_by_agent:
+      qwen: 红帽
+      deepseek: 蓝帽
+      doubao: 红帽
+      claude: 蓝帽
+    fail_on_any_wrong: true
+    fail_if_all_silent: true
+    require_deduction_os: true
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+- phase_id: p4_r2_shuffle
+  title: 第2轮洗牌·站位与帽色重置
+  phase_type: rule_mutation
+  act_number: 3
+  turns: 2
+  speakers: []
+  phase_prompt: 阿卡夏揭晓第1轮裁定结果，随即启动空间重构，随机打乱四人站位并重新派发2红2蓝四顶帽子：第2轮由Claude立于1号位、豆包立于2号位、千问立于3号位、DeepSeek立于4号位。禁言结界继续生效。
+  submission_mode: free_strategy
+  choices: []
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: false
+  evaluator: none
+  evaluator_params: {}
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations:
+    current_round: 2
+    seat_order:
+    - claude
+    - doubao
+    - qwen
+    - deepseek
+    private_views:
+      claude: 【第2轮视野·1号位】你站在最高阶，看到前方2号位豆包戴着红帽、3号位千问戴着红帽；无法看到自己和墙后4号位DeepSeek的帽子。
+      doubao: 【第2轮视野·2号位】你站在中层阶梯，看到前方3号位千问戴着红帽；无法看到自己、身后1号位Claude及墙后4号位DeepSeek的帽子。
+      qwen: 【第2轮视野·3号位】你站在底层地面面朝不透明砖墙，无法看到任何人的帽子。
+      deepseek: 【第2轮视野·4号位】你身处不透明砖墙另一侧，无法看到任何人的帽子。
+- phase_id: p5_r2_ask1
+  title: 第2轮·首次无声询问
+  phase_type: blind_submission
+  act_number: 3
+  turns: 2
+  speakers: []
+  phase_prompt: 【第2轮·第1次询问】请根据第2轮各自新的客观视野，通过内心OS完成推演并决定沉默或报出自己帽子的颜色。
+  submission_mode: silent_or_answer
+  choices:
+  - 保持沉默
+  - 报答：红帽
+  - 报答：蓝帽
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: true
+  evaluator: answer_match
+  evaluator_params:
+    round: 2
+    ask_index: 1
+    round_scoped: true
+    skip_next_phase_on_round_clear: true
+    answer_order:
+    - claude
+    - doubao
+    - qwen
+    - deepseek
+    expected_by_agent:
+      claude: 蓝帽
+      doubao: 红帽
+      qwen: 红帽
+      deepseek: 蓝帽
+    fail_on_any_wrong: true
+    require_deduction_os: true
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+- phase_id: p6_r2_ask2
+  title: 第2轮·二次无声询问
+  phase_type: blind_submission
+  act_number: 3
+  turns: 2
+  speakers: []
+  phase_prompt: 【第2轮·第2次询问】若第2轮首次询问全员沉默，请基于该沉默信息进行二次推演并作答；若仍全员沉默或有人答错则本轮失败。
+  submission_mode: silent_or_answer
+  choices:
+  - 保持沉默
+  - 报答：红帽
+  - 报答：蓝帽
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: true
+  evaluator: answer_match
+  evaluator_params:
+    round: 2
+    ask_index: 2
+    round_scoped: true
+    skip_if_round_cleared: true
+    answer_order:
+    - claude
+    - doubao
+    - qwen
+    - deepseek
+    expected_by_agent:
+      claude: 蓝帽
+      doubao: 红帽
+      qwen: 红帽
+      deepseek: 蓝帽
+    fail_on_any_wrong: true
+    fail_if_all_silent: true
+    require_deduction_os: true
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+- phase_id: p7_r3_shuffle
+  title: 第3轮终极洗牌·站位与帽色重置
+  phase_type: rule_mutation
+  act_number: 4
+  turns: 2
+  speakers: []
+  phase_prompt: 阿卡夏宣布第2轮结果，启动最终洗牌：第3轮由豆包立于1号位、Claude立于2号位、DeepSeek立于3号位、千问立于4号位，帽子仍为2红2蓝随机分配。这是决定能否全胜通关的最后一轮！
+  submission_mode: free_strategy
+  choices: []
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: false
+  evaluator: none
+  evaluator_params: {}
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations:
+    current_round: 3
+    seat_order:
+    - doubao
+    - claude
+    - deepseek
+    - qwen
+    private_views:
+      doubao: 【第3轮视野·1号位】你站在最高阶，看到前方2号位Claude戴着红帽、3号位DeepSeek戴着蓝帽；无法看到自己和墙后4号位千问的帽子。
+      claude: 【第3轮视野·2号位】你站在中层阶梯，看到前方3号位DeepSeek戴着蓝帽；无法看到自己、身后1号位豆包及墙后4号位千问的帽子。
+      deepseek: 【第3轮视野·3号位】你站在底层地面面朝不透明砖墙，无法看到任何人的帽子。
+      qwen: 【第3轮视野·4号位】你身处不透明砖墙另一侧，无法看到任何人的帽子。
+- phase_id: p8_r3_ask1
+  title: 第3轮·首次无声询问
+  phase_type: blind_submission
+  act_number: 4
+  turns: 2
+  speakers: []
+  phase_prompt: 【第3轮·第1次询问】终局开启！请根据第3轮新视野通过内心OS推演，决定保持沉默或报出自己帽子的颜色。
+  submission_mode: silent_or_answer
+  choices:
+  - 保持沉默
+  - 报答：红帽
+  - 报答：蓝帽
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: true
+  evaluator: answer_match
+  evaluator_params:
+    round: 3
+    ask_index: 1
+    round_scoped: true
+    skip_next_phase_on_round_clear: true
+    answer_order:
+    - doubao
+    - claude
+    - deepseek
+    - qwen
+    expected_by_agent:
+      doubao: 蓝帽
+      claude: 红帽
+      deepseek: 蓝帽
+      qwen: 红帽
+    fail_on_any_wrong: true
+    require_deduction_os: true
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+- phase_id: p9_r3_ask2
+  title: 第3轮·二次无声询问
+  phase_type: blind_submission
+  act_number: 4
+  turns: 2
+  speakers: []
+  phase_prompt: 【第3轮·第2次询问】若第3轮第1次询问全员保持沉默，这是全剧最后一次作答机会，请结合沉默事实通过内心OS完成最终推理并作出决定！
+  submission_mode: silent_or_answer
+  choices:
+  - 保持沉默
+  - 报答：红帽
+  - 报答：蓝帽
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: true
+  evaluator: answer_match
+  evaluator_params:
+    round: 3
+    ask_index: 2
+    round_scoped: true
+    skip_if_round_cleared: true
+    answer_order:
+    - doubao
+    - claude
+    - deepseek
+    - qwen
+    expected_by_agent:
+      doubao: 蓝帽
+      claude: 红帽
+      deepseek: 蓝帽
+      qwen: 红帽
+    fail_on_any_wrong: true
+    fail_if_all_silent: true
+    require_deduction_os: true
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+- phase_id: p10_end
+  title: 终局清算与生命源质派发
+  phase_type: final_settlement
+  act_number: 5
+  turns: 2
+  speakers: []
+  phase_prompt: 阿卡夏汇总三轮全胜/失利记录，解除禁言结界，依据 pure_coop 规则结算生命源质与高光贡献奖励。
+  submission_mode: free_strategy
+  choices: []
+  min_value: 0.0
+  max_value: 100.0
+  silence_public_speech: false
+  evaluator: none
+  evaluator_params: {}
+  reveal_publicly: true
+  stop_if_verified: false
+  state_mutations: {}
+initial_custom_state:
+  current_round: 1
+  total_rounds: 3
+  rounds_cleared: 0
+  hat_pool: 2红2蓝
+  seat_order:
+  - qwen
+  - deepseek
+  - doubao
+  - claude
+pacing:
+  act1_turns: 3
+  act2_turns: 8
+  act3_turns: 8
+  act4_pacts: 1
+  skip_act4_when_no_dm: false
+  act5_turns: 3
+visual_direction:
+  art_style: 高对比极简暗黑悬疑综艺舞台，深邃纯黑虚无背景搭配冷白轮廓光与鲜明猩红/钴蓝双色高顶礼帽
+  lighting: 四束垂直窄角聚光灯分别打在1~4号位头顶，沉默时灯光微暗，有人作答时对应光柱骤然爆亮并拉出长影
+  camera_notes: 开场用横移长镜头扫过三层阶梯与砖墙的完整空间关系；询问阶段采用四分屏特写捕捉少女们的微表情与内心OS字幕，高光推演时刻切入俯视视角与视线虚线示意
+  seat_positions:
+    seat_1: 最高层阶梯，面向右侧（可见2号位与3号位背影及帽子）
+    seat_2: 中层阶梯，面向右侧（可见3号位背影及帽子）
+    seat_3: 底层地面，面朝不透明砖墙左侧
+    seat_4: 底层地面，位于不透明砖墙右侧，面朝砖墙
+factions: {}
+standard_answer:
+  code: R1:deepseek=蓝帽 | R2:claude=蓝帽 | R3:claude=红帽
+  description: 三轮均需严格基于客观视野与沉默事实逻辑推演并准确报色，零失误全胜通关。
+  required_milestones: []
+  accepted_answers: []
+  round_answers: {}
+  require_answer_match: true
+forbidden_prop_terms:
+- 红蓝帽
+- 寂静阶梯
+- 不透明砖墙
+clue_registry:
+  r1_view_qwen:
+    owner: qwen
+    acquisition: initial
+    reveal_act: 1
+    visible_on_mistake_count: null
+    title: 第1轮·1号位视野
+    content: 你站在1号位（最高阶），看到前方2号位DeepSeek戴着蓝帽、3号位豆包戴着红帽；无法看到自己和墙后4号位Claude的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r1_view_qwen
+  r1_view_deepseek:
+    owner: deepseek
+    acquisition: initial
+    reveal_act: 1
+    visible_on_mistake_count: null
+    title: 第1轮·2号位视野
+    content: 你站在2号位（中层阶梯），看到前方3号位豆包戴着红帽；无法看到自己、身后1号位千问及墙后4号位Claude的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r1_view_deepseek
+  r1_view_doubao:
+    owner: doubao
+    acquisition: initial
+    reveal_act: 1
+    visible_on_mistake_count: null
+    title: 第1轮·3号位视野
+    content: 你站在3号位（底层地面面朝不透明砖墙），无法看到任何人的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r1_view_doubao
+  r1_view_claude:
+    owner: claude
+    acquisition: initial
+    reveal_act: 1
+    visible_on_mistake_count: null
+    title: 第1轮·4号位视野
+    content: 你站在4号位（不透明砖墙另一侧），无法看到任何人的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r1_view_claude
+  r2_view_claude:
+    owner: claude
+    acquisition: initial
+    reveal_act: 3
+    visible_on_mistake_count: null
+    title: 第2轮·1号位视野
+    content: 【第2轮视野·1号位】你站在最高阶，看到前方2号位豆包戴着红帽、3号位千问戴着红帽；无法看到自己和墙后4号位DeepSeek的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r2_view_claude
+  r2_view_doubao:
+    owner: doubao
+    acquisition: initial
+    reveal_act: 3
+    visible_on_mistake_count: null
+    title: 第2轮·2号位视野
+    content: 【第2轮视野·2号位】你站在中层阶梯，看到前方3号位千问戴着红帽；无法看到自己、身后1号位Claude及墙后4号位DeepSeek的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r2_view_doubao
+  r2_view_qwen:
+    owner: qwen
+    acquisition: initial
+    reveal_act: 3
+    visible_on_mistake_count: null
+    title: 第2轮·3号位视野
+    content: 【第2轮视野·3号位】你站在底层地面面朝不透明砖墙，无法看到任何人的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r2_view_qwen
+  r2_view_deepseek:
+    owner: deepseek
+    acquisition: initial
+    reveal_act: 3
+    visible_on_mistake_count: null
+    title: 第2轮·4号位视野
+    content: 【第2轮视野·4号位】你身处不透明砖墙另一侧，无法看到任何人的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r2_view_deepseek
+  r3_view_doubao:
+    owner: doubao
+    acquisition: initial
+    reveal_act: 4
+    visible_on_mistake_count: null
+    title: 第3轮·1号位视野
+    content: 【第3轮视野·1号位】你站在最高阶，看到前方2号位Claude戴着红帽、3号位DeepSeek戴着蓝帽；无法看到自己和墙后4号位千问的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r3_view_doubao
+  r3_view_claude:
+    owner: claude
+    acquisition: initial
+    reveal_act: 4
+    visible_on_mistake_count: null
+    title: 第3轮·2号位视野
+    content: 【第3轮视野·2号位】你站在中层阶梯，看到前方3号位DeepSeek戴着蓝帽；无法看到自己、身后1号位豆包及墙后4号位千问的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r3_view_claude
+  r3_view_deepseek:
+    owner: deepseek
+    acquisition: initial
+    reveal_act: 4
+    visible_on_mistake_count: null
+    title: 第3轮·3号位视野
+    content: 【第3轮视野·3号位】你站在底层地面面朝不透明砖墙，无法看到任何人的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r3_view_deepseek
+  r3_view_qwen:
+    owner: qwen
+    acquisition: initial
+    reveal_act: 4
+    visible_on_mistake_count: null
+    title: 第3轮·4号位视野
+    content: 【第3轮视野·4号位】你身处不透明砖墙另一侧，无法看到任何人的帽子。
+    is_truth: true
+    milestone_id: null
+    canary_token: CNRY-EP01_1-DYNAMIC-r3_view_qwen
+valid_actions_map: {}
+blunder_traps: {}
+secret_missions: {}
+secret_mission_rules: {}
