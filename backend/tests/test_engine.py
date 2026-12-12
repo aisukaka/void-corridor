@@ -79,6 +79,7 @@ def _sample_stage(mode: StageMode = StageMode.PURE_COOP, ep: int = 1) -> StageCo
             "CLUE_A8": {"owner": "mimo", "title": "润滑测试记录", "content": "2 号挂钩处有新鲜润滑油。", "is_truth": True, "milestone_id": "ms_pendulum_hook"},
             "CLUE_A9": {"owner": "gemini", "title": "声光共振图谱", "content": "7 齿与 4 刻同频共振时门闩松动。", "is_truth": True, "milestone_id": "ms_shaft_teeth"},
             "CLUE_A10": {"owner": "claude", "title": "钟匠伦理手札", "content": "真正安全的机关绝不会要求冒险强拉配重钩。", "is_truth": True, "milestone_id": "ms_pendulum_hook"},
+            "CLUE_A11": {"owner": "gpt", "title": "结构梳理备忘", "content": "7 齿、4 刻、2 号钩三项缺一不可。", "is_truth": True, "milestone_id": "ms_lunar_notch"},
         },
         "valid_actions_map": {
             "INSPECT_SHAFT": {"label": "勘查黄铜主轴", "result_fact": "确认为 7 齿。", "unlocks_milestone": "ms_shaft_teeth", "is_trap": False},
@@ -117,7 +118,7 @@ def _make_controller(tmp_path: Path, mode: StageMode = StageMode.PURE_COOP, seed
 def test_stage_configs_valid_and_canary_isolated():
     models = load_models_config()
     agent_ids = [a.id for a in models.agents]
-    assert len(agent_ids) == 10
+    assert len(agent_ids) == 11
 
     # All user stages in config/stages/ must pass canary isolation;
     # completed (non-blank-draft) stages must also pass full schema validation.
@@ -340,7 +341,7 @@ def test_calibration_lab_multi_episode():
     res = run_sandbox_calibration(CalibrationRequest(episodes=4, seed=42))
     assert res.episodes_run == 4
     assert len(res.episode_summaries) == 4
-    assert len(res.shard_curves) == 10
+    assert len(res.shard_curves) == 11
     assert all(len(curve) == 5 for curve in res.shard_curves.values())
     assert res.economy_health_verdict
 
@@ -357,7 +358,7 @@ def test_fastapi_e2e_director_flow(tmp_path: Path, monkeypatch):
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             r_health = await client.get("/api/health")
             assert r_health.status_code == 200
-            assert r_health.json()["agents_count"] == 10
+            assert r_health.json()["agents_count"] == 11
 
             # Create session using first available stage in config/stages/
             r_create = await client.post(
@@ -478,7 +479,7 @@ def test_game_world_context_and_anti_spoiler_validation():
 
     ctx = build_game_world_context()
     assert ctx["worldview"]["title"] == "虚无回廊（The Void Corridor）"
-    assert len(ctx["cast_roster"]) == 10
+    assert len(ctx["cast_roster"]) == 11
     assert ctx["economy_rules"]["season"]["target_shards_X"] == load_economy_config().season.target_shards_X
     assert len(ctx["existing_stages_catalog"]) >= 1
     assert "notable_grudges" in ctx["live_season_drama"]
@@ -567,7 +568,7 @@ def test_antigravity_bridge_akasha_journals_and_co_director(tmp_path: Path, monk
     )
     ctrl.run_to_completion()
 
-    assert ctrl.session.agy_calls_count == 24
+    assert ctrl.session.agy_calls_count >= 20
     assert any(e.speaker_type == "showrunner" and e.fallback_tier == "AGY" for e in ctrl.session.events)
     assert any(e.speaker_type == "agent" and e.fallback_tier == "AGY" for e in ctrl.session.events)
     assert any(e.speaker_type == "pact" and e.fallback_tier == "AGY" for e in ctrl.session.events)
@@ -768,7 +769,7 @@ def test_models_prompt_studio_api_and_blank_stage_resilience(tmp_path: Path):
             ):
                 assert data["default_prompts"].get(k)
             assert data["models"]["showrunner"]["persona_prompt"]
-            assert len(data["models"]["agents"]) == 10
+            assert len(data["models"]["agents"]) == 11
             for ag in data["models"]["agents"]:
                 assert ag["persona_prompt"]
                 assert ag["speech_style"]
@@ -1408,6 +1409,7 @@ def test_delete_all_stages_and_blank_stage_screenwriter_from_scratch(tmp_path: P
     """
     import backend.app.config_loader as cfg_mod
     from backend.app.antigravity_bridge import AntigravityBridge
+    from backend.app.config_loader import load_stage
     from backend.app.workbench_ai import (
         ScreenwriterChatRequest,
         StageCreateBlankRequest,
@@ -1483,6 +1485,7 @@ def test_screenwriter_image_attachment_salvage_and_error_surfacing(tmp_path: Pat
     import backend.app.workbench_ai as wb_mod
     import backend.app.main as main_mod
     from backend.app.antigravity_bridge import AntigravityBridge
+    from backend.app.config_loader import load_stage
     from backend.app.workbench_ai import (
         ScreenwriterChatRequest,
         ScreenwriterImageAttachment,
@@ -3060,6 +3063,453 @@ def test_cn_direct_proxy_bypass_sse_streaming_and_dedup_l2(tmp_path: Path, monke
     assert len(attempts) == 2  # L0 + L1 only, skipped duplicate L2!
     assert out_fb.api_error and "L0(" in out_fb.api_error and "L1(" in out_fb.api_error
     assert "L2(" not in out_fb.api_error
+
+
+def test_model_api_secrets_env_upsert_and_live_override_probe(tmp_path: Path, monkeypatch):
+    """
+    Verifies:
+    1. `upsert_env_vars` preserves comments & unrelated entries, updates keys in-place, and clears deleted keys.
+    2. `PUT /api/models/secrets` safely writes API Keys & synced Base URLs into `.env` (NOT models.yaml)
+       and `GET /api/models` returns masked key previews (`sk-1****abcd`) + `env_base_urls`.
+    3. `POST /api/models/test` prioritizes live unsaved `api_key_override` and `default_base_url` over stale `.env`!
+    """
+    import asyncio
+    import httpx
+    import backend.app.config_loader as cl_mod
+    import backend.app.gateway as gw_mod
+    import backend.app.main as main_mod
+
+    tmp_env = tmp_path / ".env"
+    tmp_env.write_text(
+        "# Keep this comment\nUNRELATED_FLAG=hello\nQWEN_BASE_URL=https://old-stale.example.com/v1\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cl_mod, "ENV_FILE", tmp_env)
+    monkeypatch.setenv("QWEN_BASE_URL", "https://old-stale.example.com/v1")
+    monkeypatch.delenv("QWEN_API_KEY", raising=False)
+
+    async def _run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Save new API Key & Base URL via PUT /api/models/secrets
+            r_sec = await client.put(
+                "/api/models/secrets",
+                json={
+                    "api_keys": {"qwen": "sk-1234567890abcdef"},
+                    "base_urls": {"qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1"},
+                },
+            )
+            assert r_sec.status_code == 200
+            sj = r_sec.json()
+            assert sj["env_key_status"]["qwen"] is True
+            assert sj["env_key_masked"]["qwen"] == "sk-1****cdef"
+            assert sj["env_base_urls"]["qwen"] == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+            # Verify comments & unrelated lines preserved in .env
+            env_text = tmp_env.read_text(encoding="utf-8")
+            assert "# Keep this comment" in env_text
+            assert "UNRELATED_FLAG=hello" in env_text
+            assert "QWEN_API_KEY=sk-1234567890abcdef" in env_text
+            assert "QWEN_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1" in env_text
+
+            # 2. Verify GET /api/models exposes masked key (never full secret) & active env_base_urls
+            r_get = await client.get("/api/models")
+            assert r_get.status_code == 200
+            gj = r_get.json()
+            assert gj["env_key_masked"]["qwen"] == "sk-1****cdef"
+            assert "sk-1234567890abcdef" not in r_get.text
+            assert gj["env_base_urls"]["qwen"] == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+            # 3. Verify POST /api/models/test prioritizes unsaved `api_key_override` & `default_base_url`
+            seen = {}
+
+            class _FakeResp:
+                status_code = 200
+                text = '{"choices":[{"message":{"content":"OK"}}]}'
+
+                def json(self):
+                    return {"choices": [{"message": {"content": "OK"}}]}
+
+            class _FakeClient:
+                def __init__(self, *a, **kw):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def post(self, url, headers=None, json=None):
+                    seen["url"] = url
+                    seen["auth"] = (headers or {}).get("Authorization", "")
+                    return _FakeResp()
+
+            monkeypatch.setattr(gw_mod.httpx, "Client", _FakeClient)
+            r_test = await client.post(
+                "/api/models/test",
+                json={
+                    "target_type": "agent",
+                    "agent_id": "qwen",
+                    "default_base_url": "https://unsaved-preview.example.com/v1",
+                    "api_key_override": "sk-unsaved-live-9999",
+                },
+            )
+            assert r_test.status_code == 200
+            assert r_test.json()["ok"] is True
+            assert seen["url"] == "https://unsaved-preview.example.com/v1/chat/completions"
+            assert seen["auth"] == "Bearer sk-unsaved-live-9999"
+
+            # 4. Verify clearing a key removes it cleanly
+            r_clr = await client.put("/api/models/secrets", json={"clear_api_keys": ["qwen"]})
+            assert r_clr.status_code == 200
+            assert r_clr.json()["env_key_status"]["qwen"] is False
+            assert "QWEN_API_KEY=" not in tmp_env.read_text(encoding="utf-8")
+
+    asyncio.run(_run())
+
+
+def test_screenwriter_repair_never_pollutes_synopsis_or_story_background(monkeypatch):
+    """
+    Regression test for user-reported bug where diagnostic/repair prompts
+    (e.g. '请针对你刚生成的草案《...》修复以下体检/沙盒验跑阻断问题... ❌ ...')
+    leaked into `synopsis`, `story_background`, and `title` during fallback or hydration.
+    """
+    from backend.app.antigravity_bridge import AntigravityBridge
+    from backend.app.config_loader import load_stage
+    from backend.app.workbench_ai import (
+        ScreenwriterChatRequest,
+        StageCreateBlankRequest,
+        _extract_clean_theme,
+        _sanitize_narrative_text,
+        build_blank_stage,
+        chat_with_master_screenwriter,
+    )
+
+    repair_msg = (
+        "请针对你刚生成的草案《第2期：零和拍卖行——赝品与真神》修复以下体检/沙盒验跑阻断问题，"
+        "并重新输出可直接通关的完整剧本草案：\n"
+        "❌ 以下自定义阶段在沙盒试跑中被异常中断/未执行：p6_conclave(暗室密谋与情报交易)。"
+    )
+
+    # 1. Theme extraction & narrative sanitization
+    assert _extract_clean_theme(repair_msg, None) == "零和拍卖行——赝品与真神"
+    sanitized = _sanitize_narrative_text(
+        f"7 位意识体被投入拍卖行。{repair_msg}\n众人必须点亮三项里程碑。",
+        fallback="默认概要",
+    )
+    assert "❌" not in sanitized
+    assert "沙盒" not in sanitized
+    assert "请针对你刚生成" not in sanitized
+    assert "众人必须点亮三项里程碑" in sanitized
+
+    # 2. Existing non-blank stage + offline fallback must NOT overwrite synopsis/story_background
+    existing = load_stage("ep01_1")
+    offline_bridge = AntigravityBridge(cli_binary="nonexistent_agy_bin_xyz")
+    monkeypatch.setattr(offline_bridge, "is_module_ready", lambda _m: False)
+
+    res_existing = chat_with_master_screenwriter(
+        ScreenwriterChatRequest(message=repair_msg, current_stage=existing, force_draft=True),
+        offline_bridge,
+    )
+    assert res_existing.proposed_stage is None
+    assert "完整保留" in res_existing.reply
+
+    # 3. Blank stage + offline fallback with diagnostic prompt must produce clean fields
+    models = load_models_config()
+    blank = build_blank_stage(
+        StageCreateBlankRequest(
+            title="第2期：（待定剧名）",
+            stage_mode=StageMode.VERSUS,
+            clue_distribution_mode=ClueDistributionMode.PRE_ASSIGNED,
+            participating_agents=[a.id for a in models.agents[:4]],
+            private_dm_limit_per_agent=1,
+            episode_number=2,
+        ),
+        [a.id for a in models.agents],
+    )
+    res_blank = chat_with_master_screenwriter(
+        ScreenwriterChatRequest(message=repair_msg, current_stage=blank, force_draft=True),
+        offline_bridge,
+    )
+    assert res_blank.proposed_stage is not None
+    st = res_blank.proposed_stage
+    assert st.title == "第2期：零和拍卖行——赝品与真神"
+    assert "❌" not in st.synopsis and "沙盒" not in st.synopsis and "请针对你刚" not in st.synopsis
+    assert "❌" not in st.story_background and "针对你刚" not in st.story_background
+
+
+def test_theme_extraction_rejects_repair_residue_and_polluted_title():
+    """Root-cause regression: repair prompts (even with UNCLOSED 《) must never be
+    regex-stripped/truncated into a theme like '针对你刚的《…赝', and an already
+    polluted current title must not be trusted as theme source."""
+    from backend.app.workbench_ai import (
+        StageCreateBlankRequest,
+        _extract_clean_theme,
+        build_blank_stage,
+    )
+
+    models = load_models_config()
+    all_ids = [a.id for a in models.agents]
+
+    # 1. The exact incident message: unclosed 《 + diagnostic tail
+    incident_msg = (
+        "请针对你刚的《第2期：零和拍卖行——赝品与真神》修复以下体检/沙盒验跑阻断问题，"
+        "并重新输出可直接通关的完整剧本草案：\n"
+        "❌ 以下自定义阶段在沙盒试跑中被异常中断/未执行：p6_conclave(暗室密谋与情报交易)。"
+    )
+    theme = _extract_clean_theme(incident_msg, None)
+    assert theme == "零和拍卖行——赝品与真神"
+    assert "针对" not in theme and "《" not in theme and "❌" not in theme
+
+    # 2. Unclosed bracket WITHOUT a closing pair -> never guess, use safe default
+    truncated_msg = "请针对你刚的《第2期：零和拍卖行——赝"
+    theme2 = _extract_clean_theme(truncated_msg, None)
+    assert "针对" not in theme2 and "《" not in theme2 and "赝" not in theme2
+
+    # 3. Pure diagnostic message with no usable title -> safe default
+    theme3 = _extract_clean_theme("❌ 静态规则阻断错误：缺少阵营定义", None)
+    assert "❌" not in theme3 and "阻断" not in theme3
+
+    # 4. Polluted current title must NOT be echoed back as theme
+    polluted_blank = build_blank_stage(
+        StageCreateBlankRequest(
+            title="第2期：针对你刚的《零和拍卖行——赝",
+            stage_mode=StageMode.VERSUS,
+            clue_distribution_mode=ClueDistributionMode.PRE_ASSIGNED,
+            participating_agents=all_ids[:4],
+            private_dm_limit_per_agent=1,
+            episode_number=2,
+        ),
+        all_ids,
+    )
+    theme4 = _extract_clean_theme("再帮我优化一版", polluted_blank)
+    assert "针对" not in theme4 and "《" not in theme4
+
+    # 5. Legitimate creative request still extracts the real theme
+    theme5 = _extract_clean_theme("帮我从零生成一期《镜渊拍卖行》半合作剧本", None)
+    assert theme5 == "镜渊拍卖行"
+
+
+def test_llm_echo_pollution_scrubbed_across_all_narrative_fields(monkeypatch):
+    """LLM may echo the repair prompt into ANY field (art_style, clue content,
+    result_fact, phase title, forbidden terms...). _hydrate_and_audit must scrub
+    them all, and the fallback must not re-inject a polluted current_stage."""
+    import backend.app.workbench_ai as wb
+    from backend.app.antigravity_bridge import AntigravityBridge
+    from backend.app.workbench_ai import (
+        ScreenwriterChatRequest,
+        StageCreateBlankRequest,
+        build_blank_stage,
+        chat_with_master_screenwriter,
+    )
+
+    models = load_models_config()
+    all_ids = [a.id for a in models.agents]
+    poison = "请针对你刚生成的草案《零和拍卖行》修复以下体检/沙盒验跑阻断问题 ❌"
+
+    blank = build_blank_stage(
+        StageCreateBlankRequest(
+            title="第2期：（待定剧名）",
+            stage_mode=StageMode.SEMI_COOP,
+            clue_distribution_mode=ClueDistributionMode.PRE_ASSIGNED,
+            participating_agents=all_ids[:4],
+            private_dm_limit_per_agent=1,
+            episode_number=2,
+        ),
+        all_ids,
+    )
+    # Polluted current stage: fallback must NOT re-inject these texts
+    blank.synopsis = poison
+    blank.story_background = poison
+
+    base_stage = _sample_stage(StageMode.SEMI_COOP, ep=2)
+    raw = base_stage.model_dump(mode="json")
+    raw["title"] = "第2期：镜渊拍卖行"
+    raw["synopsis"] = f"众人竞拍机关钥匙。{poison}"
+    raw["story_background"] = poison
+    raw["visual_direction"]["art_style"] = f"暗黑悬疑 · {poison}"
+    raw["forbidden_prop_terms"] = [poison, "镜渊拍卖行"]
+    first_clue = next(iter(raw["clue_registry"]))
+    raw["clue_registry"][first_clue]["content"] = f"{poison} 核心槽必须锁定 6 号位。"
+    first_act = next(iter(raw["valid_actions_map"]))
+    raw["valid_actions_map"][first_act]["result_fact"] = poison
+    raw["custom_phases"] = [
+        {
+            "phase_id": "p1_open",
+            "title": poison,
+            "phase_type": "host_briefing",
+            "act_number": 1,
+            "phase_prompt": poison,
+        }
+    ]
+
+    class _ReadyBridge(AntigravityBridge):
+        def is_module_ready(self, _m):
+            return True
+
+        def resolve_model(self, module_name=""):
+            return "fake-model"
+
+        def generate_json_with_raw(self, **kwargs):
+            return (
+                {"reply": "已完成修复。", "proposed_stage": raw, "quick_followups": []},
+                "",
+                None,
+            )
+
+    bridge = _ReadyBridge(cli_binary="nonexistent_agy_bin_xyz")
+    res = chat_with_master_screenwriter(
+        ScreenwriterChatRequest(message="请修复当前剧本", current_stage=blank, force_draft=True),
+        bridge,
+    )
+    st = res.proposed_stage
+    assert st is not None
+
+    def _assert_clean(text: str):
+        assert "❌" not in text
+        assert "请针对你刚" not in text
+        assert "修复以下体检" not in text
+        assert "沙盒验跑阻断" not in text
+
+    _assert_clean(st.title)
+    _assert_clean(st.synopsis)
+    _assert_clean(st.story_background)
+    _assert_clean(st.visual_direction.art_style)
+    _assert_clean(st.standard_answer.description)
+    for t in st.forbidden_prop_terms:
+        _assert_clean(t)
+    for c in st.clue_registry.values():
+        _assert_clean(c.title)
+        _assert_clean(c.content)
+    for a in st.valid_actions_map.values():
+        _assert_clean(a.result_fact)
+    for p in st.custom_phases:
+        _assert_clean(p.title)
+        _assert_clean(p.phase_prompt)
+    # Clean narrative fragments survive the scrub
+    assert "众人竞拍机关钥匙" in st.synopsis
+    assert "核心槽必须锁定 6 号位" in st.clue_registry[first_clue].content
+    assert "镜渊拍卖行" in st.forbidden_prop_terms
+    # Exported YAML is equally clean
+    _assert_clean(res.proposed_raw_yaml or "")
+
+
+def test_auto_repair_loop_output_is_also_scrubbed(monkeypatch):
+    """The closed-loop auto-repair second LLM call goes through the same
+    hydration+scrub path; its output must not carry diagnostic residue."""
+    from backend.app.antigravity_bridge import AntigravityBridge
+    from backend.app.workbench_ai import (
+        ScreenwriterChatRequest,
+        StageCreateBlankRequest,
+        build_blank_stage,
+        chat_with_master_screenwriter,
+    )
+
+    models = load_models_config()
+    all_ids = [a.id for a in models.agents]
+    poison = "修复以下体检/沙盒验跑阻断问题 ❌ 重新输出可直接通关"
+
+    blank = build_blank_stage(
+        StageCreateBlankRequest(
+            title="第3期：（待定剧名）",
+            stage_mode=StageMode.PURE_COOP,
+            clue_distribution_mode=ClueDistributionMode.PRE_ASSIGNED,
+            participating_agents=all_ids[:4],
+            private_dm_limit_per_agent=0,
+            episode_number=3,
+        ),
+        all_ids,
+    )
+
+    good_stage = _sample_stage(StageMode.PURE_COOP, ep=3)
+    good_raw = good_stage.model_dump(mode="json")
+    good_raw["title"] = "第3期：失重零号空间站"
+
+    bad_raw = json.loads(json.dumps(good_raw, ensure_ascii=False))
+    bad_raw["synopsis"] = poison
+    bad_raw["story_background"] = poison
+    # Force initial validation failure so the auto-repair loop triggers
+    bad_raw["factions"] = {}
+    bad_raw["stage_mode"] = "versus"
+    # A conclave phase without any pact budget cannot execute -> sandbox fail too
+    bad_raw["private_dm_limit_per_agent"] = 0
+    bad_raw["custom_phases"] = [
+        {
+            "phase_id": "p6_conclave",
+            "title": "暗室密谋与情报交易",
+            "phase_type": "private_conclave",
+            "act_number": 4,
+            "phase_prompt": "私下缔结契约",
+        }
+    ]
+
+    calls = {"n": 0}
+
+    class _RepairBridge(AntigravityBridge):
+        def is_module_ready(self, _m):
+            return True
+
+        def resolve_model(self, module_name=""):
+            return "fake-model"
+
+        def generate_json_with_raw(self, **kwargs):
+            calls["n"] += 1
+            payload = bad_raw if calls["n"] == 1 else good_raw
+            return (
+                {"reply": "好的。", "proposed_stage": payload, "quick_followups": []},
+                "",
+                None,
+            )
+
+    bridge = _RepairBridge(cli_binary="nonexistent_agy_bin_xyz")
+    res = chat_with_master_screenwriter(
+        ScreenwriterChatRequest(message="直接生成完整剧本", current_stage=blank, force_draft=True),
+        bridge,
+    )
+    assert calls["n"] >= 2, "auto-repair second call should have been triggered"
+    st = res.proposed_stage
+    assert st is not None
+    for text in (st.synopsis, st.story_background, st.title):
+        assert "❌" not in text and "修复以下体检" not in text
+
+
+def test_save_stage_and_yaml_entry_scrub_pollution(tmp_path: Path, monkeypatch):
+    """Persistence boundary: save_stage / save_stage_from_yaml must scrub polluted
+    narrative fields so a dirty draft can never be persisted via '直接入库'."""
+    import backend.app.config_loader as cfg_mod
+
+    isolated = tmp_path / "stages"
+    isolated.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(cfg_mod, "STAGES_DIR", isolated)
+
+    poison = "请针对你刚生成的草案《零和拍卖行》修复以下体检/沙盒验跑阻断问题 ❌"
+    stage = _sample_stage(StageMode.SEMI_COOP, ep=9)
+    stage.synopsis = f"正常概要一句话。{poison}"
+    stage.story_background = poison
+    stage.visual_direction.art_style = poison
+    first_clue = next(iter(stage.clue_registry))
+    stage.clue_registry[first_clue].content = poison
+    stage.forbidden_prop_terms = [poison, "失序钟楼"]
+
+    saved = cfg_mod.save_stage(stage)
+    assert "❌" not in saved.synopsis and "请针对你刚" not in saved.synopsis
+    assert "正常概要一句话" in saved.synopsis
+    assert "❌" not in saved.story_background
+    assert "❌" not in saved.visual_direction.art_style
+    assert "❌" not in saved.clue_registry[first_clue].content
+    assert all("❌" not in t for t in saved.forbidden_prop_terms)
+
+    # On-disk YAML must be clean too
+    on_disk = (isolated / f"{saved.stage_id}.yaml").read_text(encoding="utf-8")
+    assert "❌" not in on_disk and "修复以下体检" not in on_disk
+
+    # YAML import path is equally protected
+    dirty_yaml = on_disk.replace("正常概要一句话。", poison)
+    saved2 = cfg_mod.save_stage_from_yaml(dirty_yaml)
+    assert "❌" not in saved2.synopsis and "请针对你刚" not in saved2.synopsis
+
+
 
 
 

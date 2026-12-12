@@ -36,6 +36,7 @@ from .config_loader import (
     save_models_config,
     save_stage,
     save_stage_from_yaml,
+    upsert_env_vars,
     validate_stage,
 )
 from .default_prompts import (
@@ -132,15 +133,42 @@ def _build_agy_bridge() -> AntigravityBridge:
     )
 
 
-def _env_key_status(models: ModelsConfig) -> Dict[str, bool]:
+def _mask_secret(raw: str) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if len(s) <= 8:
+        return "*" * len(s)
+    return f"{s[:4]}****{s[-4:]}"
+
+
+def _env_api_meta(models: ModelsConfig) -> tuple[Dict[str, bool], Dict[str, str], Dict[str, str]]:
     load_project_env()
-    status: Dict[str, bool] = {
-        models.showrunner.id: bool(
-            models.showrunner.api_key_env and os.environ.get(models.showrunner.api_key_env, "").strip()
-        )
-    }
+    status: Dict[str, bool] = {}
+    masked: Dict[str, str] = {}
+    env_urls: Dict[str, str] = {}
+
+    sr_key = os.environ.get(models.showrunner.api_key_env, "").strip() if models.showrunner.api_key_env else ""
+    status[models.showrunner.id] = bool(sr_key)
+    masked[models.showrunner.id] = _mask_secret(sr_key)
+    if models.showrunner.base_url_env:
+        sr_u = os.environ.get(models.showrunner.base_url_env, "").strip()
+        if sr_u:
+            env_urls[models.showrunner.id] = sr_u
+
     for ag in models.agents:
-        status[ag.id] = bool(ag.api_key_env and os.environ.get(ag.api_key_env, "").strip())
+        k_val = os.environ.get(ag.api_key_env, "").strip() if ag.api_key_env else ""
+        status[ag.id] = bool(k_val)
+        masked[ag.id] = _mask_secret(k_val)
+        if ag.base_url_env:
+            u_val = os.environ.get(ag.base_url_env, "").strip()
+            if u_val:
+                env_urls[ag.id] = u_val
+    return status, masked, env_urls
+
+
+def _env_key_status(models: ModelsConfig) -> Dict[str, bool]:
+    status, _, _ = _env_api_meta(models)
     return status
 
 
@@ -266,6 +294,7 @@ def api_antigravity_models(refresh: bool = Query(default=False)) -> List[Antigra
 @app.get("/api/models")
 def api_get_models() -> Dict[str, Any]:
     models = load_models_config()
+    env_status, env_masked, env_base_urls = _env_api_meta(models)
     agent_ids = [a.id for a in models.agents]
     growth = memory_store.load_character_growth(agent_ids)
     growth_prompt_blocks = {
@@ -273,7 +302,9 @@ def api_get_models() -> Dict[str, Any]:
     }
     return {
         "models": models.model_dump(mode="json"),
-        "env_key_status": _env_key_status(models),
+        "env_key_status": env_status,
+        "env_key_masked": env_masked,
+        "env_base_urls": env_base_urls,
         "default_prompts": {
             "agent_global_directive": DEFAULT_AGENT_GLOBAL_DIRECTIVE,
             "screenwriter_system_prompt": DEFAULT_SCREENWRITER_SYSTEM_PROMPT,
@@ -282,6 +313,53 @@ def api_get_models() -> Dict[str, Any]:
         "character_growth": growth.model_dump(mode="json"),
         "growth_prompt_blocks": growth_prompt_blocks,
         "awareness_stages": AWARENESS_STAGE_SPECS,
+    }
+
+
+class ModelApiSecretsUpdateRequest(BaseModel):
+    api_keys: Dict[str, str] = Field(default_factory=dict)
+    clear_api_keys: List[str] = Field(default_factory=list)
+    base_urls: Dict[str, str] = Field(default_factory=dict)
+
+
+@app.put("/api/models/secrets")
+def api_save_model_secrets(req: ModelApiSecretsUpdateRequest) -> Dict[str, Any]:
+    """
+    Safely persists user-edited API Keys & synced Base URLs into project `.env`
+    (never writing raw API keys into Git-tracked `config/models.yaml`), and immediately
+    refreshes in-process `os.environ`.
+    """
+    models = load_models_config()
+    by_id = {a.id: a for a in models.agents}
+    updates: Dict[str, Optional[str]] = {}
+
+    for aid in req.clear_api_keys:
+        ag = by_id.get(aid)
+        if ag and ag.api_key_env:
+            updates[ag.api_key_env] = None
+
+    for aid, raw_key in req.api_keys.items():
+        ag = by_id.get(aid)
+        key_val = (raw_key or "").strip()
+        if ag and key_val:
+            env_name = (ag.api_key_env or f"{aid.upper()}_API_KEY").strip()
+            updates[env_name] = key_val
+
+    for aid, raw_url in req.base_urls.items():
+        ag = by_id.get(aid)
+        if ag and ag.base_url_env:
+            url_val = (raw_url or "").strip()
+            updates[ag.base_url_env] = url_val if url_val else None
+
+    if updates:
+        upsert_env_vars(updates)
+
+    env_status, env_masked, env_base_urls = _env_api_meta(models)
+    return {
+        "updated_vars": list(updates.keys()),
+        "env_key_status": env_status,
+        "env_key_masked": env_masked,
+        "env_base_urls": env_base_urls,
     }
 
 
@@ -295,6 +373,7 @@ class ModelConnectivityRequest(BaseModel):
     fallback_model: Optional[str] = None
     default_base_url: Optional[str] = None
     api_key_env: Optional[str] = None
+    api_key_override: Optional[str] = None
     base_url_env: Optional[str] = None
     agy_model: Optional[str] = None
     cli_binary: Optional[str] = None
@@ -320,6 +399,7 @@ class ModelConnectivityResult(BaseModel):
 
 class ModelConnectivityBatchRequest(BaseModel):
     models_override: Optional[ModelsConfig] = None
+    api_keys_override: Dict[str, str] = Field(default_factory=dict)
     include_agy_default: bool = True
     timeout_seconds: int = Field(default=25, ge=5, le=120)
 
@@ -421,15 +501,16 @@ def _run_single_connectivity_probe(
 
     api_key_env = (req.api_key_env if req.api_key_env is not None else ag.api_key_env).strip()
     base_url_env = (req.base_url_env if req.base_url_env is not None else ag.base_url_env).strip()
-    default_base = (req.default_base_url if req.default_base_url is not None else ag.default_base_url).strip()
+    override_url = (req.default_base_url or "").strip() if req.default_base_url is not None else ""
     model_name = (
         (req.fallback_model if req.fallback_model is not None else ag.fallback_model)
         if req.test_fallback
         else (req.primary_model if req.primary_model is not None else ag.primary_model)
     ).strip()
 
-    api_key = os.environ.get(api_key_env, "").strip() if api_key_env else ""
-    base_url = (os.environ.get(base_url_env, "").strip() if base_url_env else "") or default_base
+    api_key = (req.api_key_override or "").strip() or (os.environ.get(api_key_env, "").strip() if api_key_env else "")
+    # Prioritize live unsaved Base URL typed in the UI over stale .env override
+    base_url = override_url or (os.environ.get(base_url_env, "").strip() if base_url_env else "") or ag.default_base_url.strip()
 
     if not api_key:
         return ModelConnectivityResult(
@@ -498,6 +579,7 @@ def api_test_all_models_connectivity(
             fallback_model=ag.fallback_model,
             default_base_url=ag.default_base_url,
             api_key_env=ag.api_key_env,
+            api_key_override=req.api_keys_override.get(ag.id),
             base_url_env=ag.base_url_env,
             agy_model=ag.agy_model,
             timeout_seconds=req.timeout_seconds,
@@ -542,7 +624,27 @@ def api_test_all_models_connectivity(
 
 @app.put("/api/models")
 def api_save_models(cfg: ModelsConfig) -> Dict[str, Any]:
+    # Guard against stale browser pages (loaded before a new agent was added server-side)
+    # silently dropping agents: keep any existing agent missing from the submitted payload.
+    try:
+        incoming_ids = {a.id for a in cfg.agents}
+        missing = [a for a in load_models_config().agents if a.id not in incoming_ids]
+        if missing:
+            cfg.agents = list(cfg.agents) + missing
+    except Exception:
+        pass
     saved = save_models_config(cfg)
+    # Keep `.env` `<AGENT>_BASE_URL` aligned with UI-saved `default_base_url` when already present in `.env`,
+    # so editing Base URL in the UI ALWAYS takes effect instead of being silently shadowed by old `.env`!
+    load_project_env()
+    url_sync: Dict[str, Optional[str]] = {}
+    for ag in saved.agents:
+        if ag.provider != "antigravity_cli" and ag.base_url_env:
+            if os.environ.get(ag.base_url_env, "").strip() and ag.default_base_url.strip():
+                url_sync[ag.base_url_env] = ag.default_base_url.strip()
+    if url_sync:
+        upsert_env_vars(url_sync)
+
     fresh_bridge = _build_agy_bridge()
     # Hot-reload active sessions so newly chosen models AND edited personas/prompts apply immediately
     for ctrl in active_sessions.values():
@@ -559,9 +661,12 @@ def api_save_models(cfg: ModelsConfig) -> Dict[str, Any]:
             if a.id in ctrl.session.agents:
                 ctrl.session.agents[a.id].name = a.name
                 ctrl.session.agents[a.id].archetype = a.archetype
+    env_status, env_masked, env_base_urls = _env_api_meta(saved)
     return {
         "models": saved.model_dump(mode="json"),
-        "env_key_status": _env_key_status(saved),
+        "env_key_status": env_status,
+        "env_key_masked": env_masked,
+        "env_base_urls": env_base_urls,
         "antigravity_status": fresh_bridge.get_status().model_dump(mode="json"),
     }
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Code2,
   Copy,
   Download,
@@ -9,6 +10,8 @@ import {
   FileText,
   FlaskConical,
   ImagePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Save,
   Send,
@@ -21,6 +24,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
+import { FloatingMenu } from "./FloatingMenu";
 import type {
   ActionType,
   AgentConfig,
@@ -106,6 +110,7 @@ const INITIAL_CREATE_GREETING: ChatItem = {
 
 const WORKBENCH_STAGE_KEY = "void_corridor_workbench_stage_id";
 const WORKBENCH_CHAT_PREFIX = "void_corridor_workbench_chat_";
+const WORKBENCH_SIDEBAR_COLLAPSED_KEY = "void_corridor_workbench_sidebar_collapsed";
 
 function readLocalChat(stageId: string): ChatItem[] | null {
   try {
@@ -146,6 +151,24 @@ export const StageWorkbench: React.FC<Props> = ({
   const [validation, setValidation] = useState<StageValidationReport | null>(null);
   const [preflight, setPreflight] = useState<StagePreflightResponse | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(WORKBENCH_SIDEBAR_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarCollapsed = (next?: boolean) => {
+    setSidebarCollapsed((prev) => {
+      const val = typeof next === "boolean" ? next : !prev;
+      try {
+        localStorage.setItem(WORKBENCH_SIDEBAR_COLLAPSED_KEY, val ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return val;
+    });
+  };
   const [editTab, setEditTab] = useState<"form" | "yaml">("form");
   const [showValDetails, setShowValDetails] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -163,6 +186,7 @@ export const StageWorkbench: React.FC<Props> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClearContent, setConfirmClearContent] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const exportBtnRef = useRef<HTMLButtonElement | null>(null);
 
   // Resizable Screenwriter composer height (default 150px ≈ 3x the old 2-row box!)
   const [composerHeight, setComposerHeight] = useState<number>(150);
@@ -694,20 +718,31 @@ export const StageWorkbench: React.FC<Props> = ({
 
   return (
     <div className="flex h-full overflow-hidden bg-[#070910]">
-      {/* PANE 1: LEFT STAGE LIBRARY (w-56) */}
+      {/* PANE 1: LEFT STAGE LIBRARY (w-56, collapsible) */}
+      {!sidebarCollapsed && (
       <aside className="w-56 border-r border-slate-800 bg-[#0a0d16] p-3 flex flex-col gap-2 shrink-0 overflow-y-auto">
-        <div className="flex items-center justify-between px-0.5 mb-1">
-          <span className="text-xs font-bold text-slate-200">剧本关卡库 ({stages.length})</span>
-          <button
-            onClick={() => {
-              setNewEpNum(stages.length + 1);
-              setShowCreateBox((v) => !v);
-            }}
-            className="px-2 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold flex items-center gap-1 transition"
-            title="新增一期空白剧本模板"
-          >
-            <Plus className="w-3 h-3" /> 新建
-          </button>
+        <div className="flex items-center justify-between gap-1 px-0.5 mb-1">
+          <span className="text-xs font-bold text-slate-200 truncate">剧本关卡库 ({stages.length})</span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => {
+                setNewEpNum(stages.length + 1);
+                setShowCreateBox((v) => !v);
+              }}
+              className="px-2 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold flex items-center gap-1 transition"
+              title="新增一期空白剧本模板"
+            >
+              <Plus className="w-3 h-3" /> 新建
+            </button>
+            <button
+              onClick={() => toggleSidebarCollapsed(true)}
+              className="p-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-slate-100 border border-slate-700/70 transition"
+              title="折叠左侧剧本列表，释放编排视野"
+              aria-label="折叠左侧剧本列表"
+            >
+              <PanelLeftClose className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Inline New Stage Creator Box */}
@@ -906,12 +941,25 @@ export const StageWorkbench: React.FC<Props> = ({
           );
         })}
       </aside>
+      )}
 
       {/* PANE 2: CENTER STAGE EDITOR (flex-1) */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden border-r border-slate-800">
         {/* Toolbar */}
         <div className="px-4 py-2.5 border-b border-slate-800 bg-[#0d111c] flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5">
+            {sidebarCollapsed && (
+              <button
+                onClick={() => toggleSidebarCollapsed(false)}
+                className="px-2 py-1.5 rounded-md text-xs font-medium flex items-center gap-1 bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+                title={`展开左侧剧本关卡库 (${stages.length})`}
+                aria-label="展开左侧剧本列表"
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5 text-violet-400" />
+                <span className="hidden sm:inline">剧本库</span>
+                <span className="text-[10px] font-mono text-slate-400">({stages.length})</span>
+              </button>
+            )}
             <button
               onClick={() => setEditTab("form")}
               className={`px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center gap-1 ${
@@ -974,7 +1022,7 @@ export const StageWorkbench: React.FC<Props> = ({
             })()}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {stage && (
               <button
                 onClick={handleClearStageContent}
@@ -990,48 +1038,82 @@ export const StageWorkbench: React.FC<Props> = ({
               </button>
             )}
             {stage && (
-              <div className="relative">
+              <div>
                 <button
+                  ref={exportBtnRef}
                   onClick={() => setShowExportMenu((v) => !v)}
                   className={`px-2.5 py-1.5 rounded-md border text-xs flex items-center gap-1 transition ${
                     showExportMenu
-                      ? "bg-emerald-600 border-emerald-400 text-white font-semibold"
+                      ? "bg-emerald-600 border-emerald-400 text-white font-semibold shadow-lg shadow-emerald-950/50"
                       : "bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/45 text-emerald-200"
                   }`}
                   title="导出当前剧本为 JSON / YAML 文件或复制 JSON"
                 >
-                  <Download className="w-3.5 h-3.5" /> 导出
+                  <Download className="w-3.5 h-3.5" />
+                  <span>导出</span>
+                  <ChevronDown
+                    className={`w-3 h-3 opacity-80 transition-transform ${
+                      showExportMenu ? "rotate-180" : ""
+                    }`}
+                  />
                 </button>
-                {showExportMenu && (
-                  <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[#0e1424] border border-emerald-500/40 shadow-2xl p-1.5 z-50 space-y-1 text-xs">
-                    <div className="px-2 py-1 text-[10px] text-slate-400 border-b border-slate-800 truncate">
+                <FloatingMenu
+                  open={showExportMenu}
+                  anchorRef={exportBtnRef}
+                  onClose={() => setShowExportMenu(false)}
+                  align="left"
+                  widthClassName="w-72"
+                  className="space-y-1"
+                >
+                  <div className="px-2.5 py-1.5 border-b border-slate-800/90">
+                    <div className="text-[11px] font-semibold text-slate-200 leading-snug line-clamp-2">
                       导出《{stage.title}》
                     </div>
+                    {stage.stage_id && (
+                      <div className="text-[10px] text-slate-500 font-mono truncate mt-0.5">
+                        {stage.stage_id}
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    onClick={handleExportStageJson}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-emerald-500/15 text-emerald-200 flex flex-col gap-0.5 transition"
+                  >
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <span>📦</span>
+                      <span>导出剧本 JSON (.json)</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400 leading-relaxed">
+                      含完整背景、规则、隐藏法则、线索与机关
+                    </span>
+                  </button>
+                  <button
+                    onClick={handleExportStageYaml}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/15 text-cyan-200 flex flex-col gap-0.5 transition"
+                  >
+                    <span className="font-semibold flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <span>导出剧本 YAML (.yaml)</span>
+                    </span>
+                    <span className="text-[10px] text-slate-400 leading-relaxed">
+                      易读配置源码，适合手工精修与版本归档
+                    </span>
+                  </button>
+                  <div className="border-t border-slate-800/90 pt-1">
                     <button
-                      onClick={handleExportStageJson}
-                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-emerald-500/15 text-emerald-200 flex flex-col gap-0.5 transition"
+                      onClick={handleCopyStageJson}
+                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/90 text-slate-200 flex flex-col gap-0.5 transition"
                     >
-                      <span className="font-semibold">📦 导出剧本 JSON (.json)</span>
+                      <span className="font-semibold flex items-center gap-1.5">
+                        <Copy className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                        <span>一键复制剧本 JSON</span>
+                      </span>
                       <span className="text-[10px] text-slate-400">
-                        含完整背景、规则、隐藏法则、线索与机关
+                        直接复制完整 JSON 结构到剪贴板
                       </span>
                     </button>
-                    <button
-                      onClick={handleExportStageYaml}
-                      className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-cyan-500/15 text-cyan-200 flex items-center gap-1.5 text-[11px] transition"
-                    >
-                      <FileText className="w-3.5 h-3.5" /> 导出剧本 YAML (.yaml)
-                    </button>
-                    <div className="border-t border-slate-800 pt-1">
-                      <button
-                        onClick={handleCopyStageJson}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 text-[11px]"
-                      >
-                        <Copy className="w-3.5 h-3.5 text-amber-300" /> 一键复制剧本 JSON
-                      </button>
-                    </div>
                   </div>
-                )}
+                </FloatingMenu>
               </div>
             )}
             <button

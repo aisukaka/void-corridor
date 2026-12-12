@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Cpu,
   Eye,
+  EyeOff,
   Feather,
+  KeyRound,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -13,6 +15,7 @@ import {
   ShieldCheck,
   Sparkles,
   Users,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -62,6 +65,10 @@ export const ModelSettings: React.FC<Props> = ({
   const [defaultPrompts, setDefaultPrompts] = useState<StudioPromptsConfig | null>(null);
   const [growthPromptBlocks, setGrowthPromptBlocks] = useState<Record<string, string>>({});
   const [envStatus, setEnvStatus] = useState<Record<string, boolean>>({});
+  const [envKeyMasked, setEnvKeyMasked] = useState<Record<string, string>>({});
+  const [apiKeyDrafts, setApiKeyDrafts] = useState<Record<string, string>>({});
+  const [clearApiKeys, setClearApiKeys] = useState<Record<string, boolean>>({});
+  const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
   const [agyModels, setAgyModels] = useState<AntigravityModelOption[]>([]);
   const [showFullPreview, setShowFullPreview] = useState(true);
   const [loadingModels, setLoadingModels] = useState(false);
@@ -71,6 +78,21 @@ export const ModelSettings: React.FC<Props> = ({
   const [probingKeys, setProbingKeys] = useState<Record<string, boolean>>({});
   const [batchProbing, setBatchProbing] = useState(false);
 
+  const hydrateEffectiveUrls = (
+    models: ModelsConfig,
+    envUrls?: Record<string, string>
+  ): ModelsConfig => {
+    if (!envUrls) return models;
+    return {
+      ...models,
+      agents: models.agents.map((ag) =>
+        ag.provider !== "antigravity_cli" && envUrls[ag.id]
+          ? { ...ag, default_base_url: envUrls[ag.id] }
+          : ag
+      ),
+    };
+  };
+
   const loadAll = async (refreshAgy = false) => {
     setLoadingModels(true);
     try {
@@ -78,8 +100,11 @@ export const ModelSettings: React.FC<Props> = ({
         api.getModelsConfig(),
         api.listAntigravityModels(refreshAgy),
       ]);
-      setCfg(mRes.models);
+      setCfg(hydrateEffectiveUrls(mRes.models, mRes.env_base_urls));
       setEnvStatus(mRes.env_key_status);
+      setEnvKeyMasked(mRes.env_key_masked || {});
+      setApiKeyDrafts({});
+      setClearApiKeys({});
       if (mRes.default_prompts) setDefaultPrompts(mRes.default_prompts);
       if (mRes.growth_prompt_blocks) setGrowthPromptBlocks(mRes.growth_prompt_blocks);
       setAgyModels(agyList);
@@ -111,11 +136,52 @@ export const ModelSettings: React.FC<Props> = ({
     setNotice(null);
     try {
       const res = await api.saveModelsConfig(cfg);
-      setCfg(res.models);
-      setEnvStatus(res.env_key_status);
+      // Persist any edited API Keys & synced Base URLs securely into `.env` (never into Git-tracked YAML)
+      const pendingKeys: Record<string, string> = {};
+      for (const [aid, val] of Object.entries(apiKeyDrafts)) {
+        if (val.trim()) pendingKeys[aid] = val.trim();
+      }
+      const pendingClears = Object.entries(clearApiKeys)
+        .filter(([, flag]) => flag)
+        .map(([aid]) => aid);
+      const baseUrlsSync: Record<string, string> = {};
+      for (const ag of cfg.agents) {
+        if (ag.provider !== "antigravity_cli" && ag.base_url_env && ag.default_base_url.trim()) {
+          baseUrlsSync[ag.id] = ag.default_base_url.trim();
+        }
+      }
+
+      let finalStatus = res.env_key_status;
+      let finalMasked = res.env_key_masked || envKeyMasked;
+      let finalEnvUrls = res.env_base_urls;
+      let secretVarsCount = 0;
+
+      if (
+        Object.keys(pendingKeys).length > 0 ||
+        pendingClears.length > 0 ||
+        Object.keys(baseUrlsSync).length > 0
+      ) {
+        const secRes = await api.saveModelApiSecrets({
+          api_keys: pendingKeys,
+          clear_api_keys: pendingClears,
+          base_urls: baseUrlsSync,
+        });
+        finalStatus = secRes.env_key_status;
+        finalMasked = secRes.env_key_masked;
+        finalEnvUrls = secRes.env_base_urls;
+        secretVarsCount = Object.keys(pendingKeys).length + pendingClears.length;
+      }
+
+      setCfg(hydrateEffectiveUrls(res.models, finalEnvUrls));
+      setEnvStatus(finalStatus);
+      setEnvKeyMasked(finalMasked);
+      setApiKeyDrafts({});
+      setClearApiKeys({});
       onSaved();
       setNotice(
-        "✅ 全部模型路由、角色人设与智能体提示词已保存至 config/models.yaml 并热生效（当前会话下一步即生效）！"
+        secretVarsCount > 0
+          ? `✅ 已保存模型路由、Base URL 及 ${secretVarsCount} 项 API Key（安全写入 .env，不进 Git），全部即时热生效！`
+          : "✅ 全部模型路由、Base URL、角色人设与提示词已保存并热生效（当前会话下一步即生效）！"
       );
     } catch (e: unknown) {
       setNotice(`❌ 保存失败：${(e as Error).message}`);
@@ -179,6 +245,7 @@ export const ModelSettings: React.FC<Props> = ({
   const handleTestAgent = (ag: ModelsConfig["agents"][number], testFallback = false) => {
     if (!cfg) return;
     const key = testFallback ? `${ag.id}:fallback` : ag.id;
+    const draftKey = (apiKeyDrafts[ag.id] || "").trim();
     runProbe(key, {
       target_type: "agent",
       agent_id: ag.id,
@@ -187,6 +254,7 @@ export const ModelSettings: React.FC<Props> = ({
       fallback_model: ag.fallback_model,
       default_base_url: ag.default_base_url,
       api_key_env: ag.api_key_env,
+      api_key_override: draftKey || undefined,
       base_url_env: ag.base_url_env,
       agy_model: ag.agy_model || "",
       cli_binary: cfg.antigravity_subscription.cli_binary,
@@ -206,8 +274,13 @@ export const ModelSettings: React.FC<Props> = ({
     });
     setProbingKeys((prev) => ({ ...prev, ...busyMap }));
     try {
+      const cleanOverrides: Record<string, string> = {};
+      for (const [aid, val] of Object.entries(apiKeyDrafts)) {
+        if (val.trim()) cleanOverrides[aid] = val.trim();
+      }
       const res = await api.testAllModelsConnectivity({
         models_override: cfg,
+        api_keys_override: cleanOverrides,
         include_agy_default: true,
         timeout_seconds: 25,
       });
@@ -1063,11 +1136,12 @@ ${growthPromptBlocks[selectedAgent.id] || "【当前认知阶段与记忆成长�
                   <tr className="border-b border-slate-800 text-[11px] text-slate-400">
                     <th className="py-2 pr-3">角色</th>
                     <th className="py-2 pr-3">正式接入方式</th>
-                    <th className="py-2 pr-3">正式 AGY 订阅模型（仅正式模式生效）</th>
+                    <th className="py-2 pr-3">正式 AGY 订阅模型</th>
                     <th className="py-2 pr-3">外部 API 主模型 (L0)</th>
                     <th className="py-2 pr-3">外部 API 备用模型 (L2)</th>
                     <th className="py-2 pr-3">API Base URL</th>
-                    <th className="py-2">连通 / Key 状态</th>
+                    <th className="py-2 pr-3">API Key（自动写入 .env）</th>
+                    <th className="py-2">连通测试</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/70">
@@ -1148,16 +1222,113 @@ ${growthPromptBlocks[selectedAgent.id] || "【当前认知阶段与记忆成长�
                             }`}
                           />
                         </td>
-                        <td className="py-2.5 pr-3 min-w-[190px]">
+                        <td className="py-2.5 pr-3 min-w-[205px]">
                           <input
                             value={ag.default_base_url}
                             disabled={isAgyDirect}
-                            placeholder={isAgyDirect ? "走本机 AGY 订阅无需 Base URL" : ""}
+                            placeholder={isAgyDirect ? "走本机 AGY 订阅无需 Base URL" : "https://.../v1"}
                             onChange={(e) => updateAgent(idx, { default_base_url: e.target.value })}
                             className={`w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono text-[10px] ${
-                              isAgyDirect ? "text-slate-600 opacity-50 cursor-not-allowed" : "text-slate-400"
+                              isAgyDirect ? "text-slate-600 opacity-50 cursor-not-allowed" : "text-slate-200 focus:border-cyan-500 focus:outline-none"
                             }`}
                           />
+                        </td>
+                        <td className="py-2.5 pr-3 min-w-[215px]">
+                          {isAgyDirect ? (
+                            <span className="text-[10px] text-slate-500 italic">
+                              ⚡ 走本机 AGY 订阅，无需 Key
+                            </span>
+                          ) : (() => {
+                            const draftVal = apiKeyDrafts[ag.id] || "";
+                            const markedClear = !!clearApiKeys[ag.id];
+                            const revealed = !!revealedKeys[ag.id];
+                            const masked = envKeyMasked[ag.id] || "";
+                            return (
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-1">
+                                  <div className="relative flex-1 min-w-0">
+                                    <input
+                                      type={revealed ? "text" : "password"}
+                                      value={draftVal}
+                                      autoComplete="new-password"
+                                      placeholder={
+                                        markedClear
+                                          ? "已标记清除（点保存生效）"
+                                          : hasKey
+                                          ? `已配 ${masked || "****"} · 留空不变`
+                                          : `粘贴 ${ag.api_key_env || "API Key"}...`
+                                      }
+                                      onChange={(e) => {
+                                        const v = e.target.value;
+                                        setApiKeyDrafts((prev) => ({ ...prev, [ag.id]: v }));
+                                        if (v && markedClear) {
+                                          setClearApiKeys((prev) => ({ ...prev, [ag.id]: false }));
+                                        }
+                                      }}
+                                      className={`w-full bg-slate-950 border rounded pl-2 pr-6 py-1 font-mono text-[10px] focus:outline-none ${
+                                        draftVal
+                                          ? "border-amber-500/60 text-amber-200"
+                                          : markedClear
+                                          ? "border-rose-500/60 text-rose-300"
+                                          : "border-slate-700 text-slate-200 focus:border-cyan-500"
+                                      }`}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setRevealedKeys((prev) => ({ ...prev, [ag.id]: !prev[ag.id] }))
+                                      }
+                                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+                                      title={revealed ? "隐藏输入" : "显示输入"}
+                                    >
+                                      {revealed ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                    </button>
+                                  </div>
+                                  {(hasKey || draftVal || markedClear) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (draftVal) {
+                                          setApiKeyDrafts((prev) => ({ ...prev, [ag.id]: "" }));
+                                        } else {
+                                          setClearApiKeys((prev) => ({ ...prev, [ag.id]: !prev[ag.id] }));
+                                        }
+                                      }}
+                                      className={`p-1 rounded border text-[10px] transition ${
+                                        markedClear
+                                          ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+                                          : "bg-slate-900 border-slate-700 text-slate-400 hover:text-rose-300"
+                                      }`}
+                                      title={
+                                        draftVal
+                                          ? "撤销输入"
+                                          : markedClear
+                                          ? "取消清除"
+                                          : "标记清除此 Key（保存后生效）"
+                                      }
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                                <div className="flex items-center justify-between text-[9px] font-mono">
+                                  <span className="text-slate-500 flex items-center gap-0.5 truncate">
+                                    <KeyRound className="w-2.5 h-2.5 shrink-0" />
+                                    {ag.api_key_env || `${ag.id.toUpperCase()}_API_KEY`}
+                                  </span>
+                                  {draftVal ? (
+                                    <span className="text-amber-300 shrink-0">待保存(可直接测通)</span>
+                                  ) : markedClear ? (
+                                    <span className="text-rose-300 shrink-0">保存后清除</span>
+                                  ) : hasKey ? (
+                                    <span className="text-emerald-400 shrink-0">● 已配置</span>
+                                  ) : (
+                                    <span className="text-slate-500 shrink-0">○ 未配置</span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td className="py-2.5 min-w-[230px]">
                           {(() => {

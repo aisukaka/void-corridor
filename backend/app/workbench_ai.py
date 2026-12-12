@@ -13,11 +13,15 @@ import yaml
 from .antigravity_bridge import AntigravityBridge
 from .config_loader import (
     MEMORY_DIR,
+    _DIAGNOSTIC_MARKERS,
     _hydrate_stage_dict,
+    _is_diagnostic_or_repair_prompt,
+    _sanitize_narrative_text,
     format_engine_contract_for_prompt,
     list_stages,
     load_economy_config,
     load_models_config,
+    sanitize_stage_narrative,
     validate_stage,
 )
 from .isolation import filter_session_for_perspective
@@ -210,6 +214,7 @@ class StagePlaytestRequest(BaseModel):
 
 
 def stage_to_clean_yaml(stage: StageConfig) -> str:
+    stage = sanitize_stage_narrative(stage)
     dump = stage.model_dump(mode="json")
     for c in dump.get("clue_registry", {}).values():
         c.pop("clue_id", None)
@@ -268,7 +273,7 @@ def build_game_world_context() -> Dict[str, Any]:
                 "他们之间并非死敌也非无脑队友，而是在关卡规则、隐藏法则博弈与跨期恩怨驱动下时而齐心纠错、时而暗中设局背刺。"
             ),
             "naming_convention": (
-                "所有角色必须严格使用标准称呼（千问、DeepSeek、混元、文心、Kimi、GLM、豆包、MIMO、Gemini、Claude）；"
+                "所有角色必须严格使用标准称呼（千问、DeepSeek、混元、文心、Kimi、GLM、豆包、MIMO、Gemini、Claude、GPT）；"
                 "特别注意：mimo 一律直呼「MIMO」，严禁称呼「小米」或「小米 MiMo」；资源一律称作「生命源质」或「源质」，严禁称呼「碎片」。"
             ),
             "showrunner": {
@@ -743,6 +748,65 @@ def _is_blank_stage(stage: Optional[StageConfig]) -> bool:
     return not (has_actions or has_clues or has_story or has_rules)
 
 
+def _extract_clean_theme(msg: str, cur: Optional[StageConfig]) -> str:
+    """Extract a clean short theme title from user message without leaking prompt/log text.
+
+    Hardened against the ep02_2 incident: repair/diagnostic prompts (even with
+    UNCLOSED 《 brackets) must never be regex-stripped into a truncated residue
+    like '针对你刚的《…赝' and injected as the theme of every narrative field.
+    """
+    fallback_theme = "雾都午夜电报局"
+
+    def _acceptable(candidate: str) -> bool:
+        candidate = (candidate or "").strip()
+        if len(candidate) < 2 or _is_placeholder_title(candidate):
+            return False
+        if _is_diagnostic_or_repair_prompt(candidate):
+            return False
+        # Unclosed bracket or chat-residue prefixes are never a real theme
+        if "《" in candidate or "》" in candidate or "「" in candidate or "」" in candidate:
+            return False
+        if re.match(r"^(针对|请|帮我|修复|优化|重新|直接|你刚|刚才)", candidate):
+            return False
+        return True
+
+    if cur and not _is_placeholder_title(cur.title):
+        core = cur.title.split("：", 1)[-1].strip()
+        core = _sanitize_narrative_text(core)
+        if _acceptable(core):
+            return core[:24]
+
+    text = msg or ""
+    # Prefer a CLOSED 《…》/「…」 pair; an unclosed 《 means the message is a
+    # truncated repair prompt — never guess a theme out of it.
+    quoted = re.search(r"《([^》]{2,30})》|「([^」]{2,30})」", text)
+    if quoted:
+        inner = (quoted.group(1) or quoted.group(2) or "").strip()
+        inner = re.sub(r"^第\s*\d+\s*期[：:\s]*", "", inner).strip()
+        if _acceptable(inner):
+            return inner[:24]
+
+    if _is_diagnostic_or_repair_prompt(text):
+        # Whole message is a repair/diagnostic instruction: no trustworthy theme.
+        return fallback_theme
+
+    clean_lines = [
+        ln.strip()
+        for ln in text.splitlines()
+        if ln.strip() and not any(m in ln for m in _DIAGNOSTIC_MARKERS)
+    ]
+    first_line = clean_lines[0] if clean_lines else ""
+
+    theme = re.sub(
+        r"(帮我|请|针对你刚生成的?|针对|直接|从零|生成|落地|写一期|一期|新剧本|剧本|关卡|模式|半合作|纯合作|阵营对抗|完整稿|草案|草稿|按左侧已选阵容|和私信限额|修复|优化|重新输出|可直接通关的?)",
+        "",
+        first_line,
+    ).strip(" ：:，,。.！!？?《》「」【】")
+    if not _acceptable(theme):
+        return fallback_theme
+    return theme[:18]
+
+
 def _persist_workbench_images(
     images: List[ScreenwriterImageAttachment],
 ) -> Tuple[List[ScreenwriterImageAttachment], List[Path]]:
@@ -1025,6 +1089,22 @@ def chat_with_master_screenwriter(
                     raw_st["participating_agents"] = list(req.current_stage.participating_agents)
                 if "private_dm_limit_per_agent" not in raw_st and req.current_stage is not None:
                     raw_st["private_dm_limit_per_agent"] = req.current_stage.private_dm_limit_per_agent
+                # Fallback text must itself be clean — never re-inject an already
+                # polluted current_stage synopsis/background into the new draft.
+                cur_synopsis_fb = _sanitize_narrative_text(
+                    req.current_stage.synopsis if req.current_stage else ""
+                )
+                cur_story_fb = _sanitize_narrative_text(
+                    req.current_stage.story_background if req.current_stage else ""
+                )
+                if isinstance(raw_st.get("synopsis"), str):
+                    raw_st["synopsis"] = _sanitize_narrative_text(
+                        raw_st["synopsis"], fallback=cur_synopsis_fb
+                    )
+                if isinstance(raw_st.get("story_background"), str):
+                    raw_st["story_background"] = _sanitize_narrative_text(
+                        raw_st["story_background"], fallback=cur_story_fb
+                    )
                 vam = raw_st.get("valid_actions_map")
                 gf_peek = str(raw_st.get("game_format") or "").strip().lower()
                 if isinstance(vam, dict) and gf_peek == "escape_room" and "SUBMIT_FINAL_CODE" not in vam:
@@ -1035,6 +1115,10 @@ def chat_with_master_screenwriter(
                         "is_trap": False,
                     }
                 st_obj = _hydrate_stage_dict(raw_st)
+                # Full-field scrub: LLM may echo repair prompts into ANY narrative
+                # field (title, art_style, clue content, result_fact, phases...),
+                # not just synopsis/story_background.
+                st_obj = sanitize_stage_narrative(st_obj)
                 st_val = validate_stage(st_obj, agent_ids)
                 try:
                     st_pt = run_stage_sandbox_playtest(stage=st_obj, runs=1, use_agy_actors=False)
@@ -1204,6 +1288,24 @@ def _local_screenwriter_fallback(
         )
 
     if wants_draft:
+        # Never overwrite an existing non-blank stage with a generic local fallback template
+        # when the remote LLM failed (e.g. during a "让大师修复" request) — preserve user content!
+        if cur is not None and not is_blank:
+            return ScreenwriterChatResponse(
+                reply=err_prefix + (
+                    f"⚠️ 本轮未能从模型获取有效修复草案，已**完整保留**当前剧本《{cur.title}》的现有设定与故事背景（未做任何覆盖）。\n\n"
+                    "请检查右上角剧本大师路由模型是否可用（可在「模型与人设 → 刷新模型」重新选择），然后再次点击「重试」或「让大师修复」。"
+                ),
+                proposed_stage=None,
+                playtest_summary=playtest_summary,
+                quick_followups=[
+                    "再试一次修复当前剧本",
+                    "先帮我诊断当前剧本哪里还可以优化",
+                ],
+                source="local_fallback",
+                model_used="local-screenwriter",
+            )
+
         ep = (
             cur.episode_number
             if cur is not None
@@ -1216,17 +1318,7 @@ def _local_screenwriter_fallback(
             if "纯合作" in msg
             else (cur.stage_mode if cur else StageMode.SEMI_COOP)
         )
-        theme = re.sub(
-            r"(帮我|请|直接|从零|生成|落地|写一期|一期|新剧本|剧本|关卡|模式|半合作|纯合作|阵营对抗|完整稿|草案|草稿|按左侧已选阵容|和私信限额)",
-            "",
-            msg,
-        ).strip(" ：:，,。.！!？?")
-        if len(theme) < 2 or _is_placeholder_title(theme):
-            if cur and not _is_placeholder_title(cur.title):
-                theme = cur.title.split("：", 1)[-1].strip()
-            else:
-                theme = "雾都午夜电报局"
-        theme = theme[:18]
+        theme = _extract_clean_theme(msg, cur)
 
         gen_req = StageGenerateRequest(
             theme=theme,
@@ -1235,7 +1327,7 @@ def _local_screenwriter_fallback(
             participating_agents=(list(cur.participating_agents) if cur else []),
             private_dm_limit_per_agent=(cur.private_dm_limit_per_agent if cur else 1),
             episode_number=ep,
-            custom_twist=msg,
+            custom_twist="",
         )
         target_stage_id = cur.stage_id if (cur is not None and is_blank) else _slugify_stage_id(ep, mode, theme)
         stage = _build_local_stage_blueprint(gen_req, target_stage_id, agent_ids)
@@ -1438,6 +1530,12 @@ def _build_local_stage_blueprint(
             "is_truth": True,
             "milestone_id": ms3,
         },
+        "gpt": {
+            "title": "逻辑梳理备忘录",
+            "content": "把 6号槽、3阶镜、9号锁三项条件逐条列表比对后可见：只有三段全部闭合才算真正通关，任何宣称跳关的说法都缺少前提。",
+            "is_truth": True,
+            "milestone_id": ms1,
+        },
     }
 
     mission_templates: Dict[str, str] = {
@@ -1451,6 +1549,7 @@ def _build_local_stage_blueprint(
         "mimo": "率先通过实操点亮至少 1 处核心里程碑，证明行动派的价值。",
         "gemini": "串联起至少两条线索的跨维度关联，在推进核心里程碑的同时稳居贡献前列。",
         "claude": "全程零踩坑且看穿至少一处规则陷阱或暗室算计，守住自己的契约原则。",
+        "gpt": "全程零踩坑，并至少完成一次有效勘查或纠错，稳稳梳理出团队最优路径。",
     }
 
     clue_registry: Dict[str, Any] = {}
@@ -1685,4 +1784,4 @@ def _build_local_stage_blueprint(
             act_k = grant_targets[i % len(grant_targets)]
             raw["valid_actions_map"][act_k].setdefault("grants_clue_ids", []).append(cid)
 
-    return _hydrate_stage_dict(raw)
+    return sanitize_stage_narrative(_hydrate_stage_dict(raw))

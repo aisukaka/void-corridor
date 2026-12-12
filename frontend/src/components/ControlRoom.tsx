@@ -4,6 +4,7 @@ import {
   Brain,
   Camera,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   Eye,
@@ -28,6 +29,7 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
+import { FloatingMenu } from "./FloatingMenu";
 import type {
   AgentRuntimeStatus,
   AntigravityStatus,
@@ -120,6 +122,7 @@ export const ControlRoom: React.FC<Props> = ({
   const [showPropsBoard, setShowPropsBoard] = useState<boolean>(true);
   const [showHistoryPanel, setShowHistoryPanel] = useState<boolean>(false);
   const [showExportMenu, setShowExportMenu] = useState<boolean>(false);
+  const exportBtnRef = useRef<HTMLButtonElement | null>(null);
   const [historyList, setHistoryList] = useState<SavedSessionSummary[]>(savedSessions);
   const [agyStatus, setAgyStatus] = useState<AntigravityStatus>(antigravityStatus);
   const [coAdvice, setCoAdvice] = useState<CoDirectorAdvice | null>(null);
@@ -656,63 +659,75 @@ export const ControlRoom: React.FC<Props> = ({
               </button>
 
               {/* Export Dropdown */}
-              <div className="relative">
+              <div>
                 <button
+                  ref={exportBtnRef}
                   onClick={() => {
                     setShowExportMenu((v) => !v);
                     setShowHistoryPanel(false);
                   }}
                   className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold flex items-center gap-1 transition ${
                     showExportMenu
-                      ? "bg-emerald-600 border-emerald-400 text-white"
+                      ? "bg-emerald-600 border-emerald-400 text-white shadow-lg shadow-emerald-950/50"
                       : "bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/50 text-emerald-200"
                   }`}
                   title="将当前导演台跑出的分镜、交互记录与结算结果导出为文件"
                 >
-                  <Download className="w-3.5 h-3.5" /> 导出结果
+                  <Download className="w-3.5 h-3.5" />
+                  <span>导出结果</span>
+                  <ChevronDown
+                    className={`w-3 h-3 opacity-80 transition-transform ${
+                      showExportMenu ? "rotate-180" : ""
+                    }`}
+                  />
                 </button>
-                {showExportMenu && (
-                  <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-[#0e1424] border border-emerald-500/40 shadow-2xl p-1.5 z-50 space-y-1 text-xs">
-                    <div className="px-2 py-1 text-[10px] text-slate-400 border-b border-slate-800">
-                      导出当前推演实录 ({session.events.length} 条记录)
-                    </div>
-                    <button
-                      onClick={() => handleExportDownload("markdown")}
-                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-emerald-500/15 text-emerald-200 flex flex-col gap-0.5 transition"
-                    >
-                      <span className="font-semibold">🎬 导出视频分镜剧本 (.md)</span>
-                      <span className="text-[10px] text-slate-400">
-                        按五幕排版，含道具状态表、镜头画面、OS与台词
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => handleExportDownload("csv")}
-                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/15 text-cyan-200 flex flex-col gap-0.5 transition"
-                    >
-                      <span className="font-semibold">📊 导出剪辑分镜表 (.csv)</span>
-                      <span className="text-[10px] text-slate-400">
-                        UTF-8 Excel/WPS 直开，逐条镜头表方便剪辑
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => handleExportDownload("json")}
-                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-violet-500/15 text-violet-200 flex flex-col gap-0.5 transition"
-                    >
-                      <span className="font-semibold">📦 导出完整结构化数据 (.json)</span>
-                      <span className="text-[10px] text-slate-400">
-                        含完整 Stage、PropStates、Pacts 与结算账本
-                      </span>
-                    </button>
-                    <div className="border-t border-slate-800 pt-1">
-                      <button
-                        onClick={handleCopyMarkdown}
-                        className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 text-[11px]"
-                      >
-                        <Copy className="w-3.5 h-3.5 text-amber-300" /> 一键复制分镜 Markdown
-                      </button>
-                    </div>
+                <FloatingMenu
+                  open={showExportMenu}
+                  anchorRef={exportBtnRef}
+                  onClose={() => setShowExportMenu(false)}
+                  align="right"
+                  widthClassName="w-72"
+                  className="space-y-1"
+                >
+                  <div className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 border-b border-slate-800/90">
+                    导出当前推演实录 ({session.events.length} 条记录)
                   </div>
-                )}
+                  <button
+                    onClick={() => handleExportDownload("markdown")}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-emerald-500/15 text-emerald-200 flex flex-col gap-0.5 transition"
+                  >
+                    <span className="font-semibold">🎬 导出视频分镜剧本 (.md)</span>
+                    <span className="text-[10px] text-slate-400">
+                      按五幕排版，含道具状态表、镜头画面、OS与台词
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => handleExportDownload("csv")}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-cyan-500/15 text-cyan-200 flex flex-col gap-0.5 transition"
+                  >
+                    <span className="font-semibold">📊 导出剪辑分镜表 (.csv)</span>
+                    <span className="text-[10px] text-slate-400">
+                      UTF-8 Excel/WPS 直开，逐条镜头表方便剪辑
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => handleExportDownload("json")}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-violet-500/15 text-violet-200 flex flex-col gap-0.5 transition"
+                  >
+                    <span className="font-semibold">📦 导出完整结构化数据 (.json)</span>
+                    <span className="text-[10px] text-slate-400">
+                      含完整 Stage、PropStates、Pacts 与结算账本
+                    </span>
+                  </button>
+                  <div className="border-t border-slate-800/90 pt-1">
+                    <button
+                      onClick={handleCopyMarkdown}
+                      className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/90 text-slate-200 flex items-center gap-1.5 text-[11px] font-semibold transition"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-amber-300 shrink-0" /> 一键复制分镜 Markdown
+                    </button>
+                  </div>
+                </FloatingMenu>
               </div>
 
               {/* God View ⇄ Single Agent Perspective Filter */}

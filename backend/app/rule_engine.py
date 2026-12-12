@@ -1171,6 +1171,8 @@ class RuleEngine:
                 ok = st.valid_investigations >= 1 and (aid in ranked_ids[:4] or st.hero_correction_count >= 1)
             elif aid == "claude":
                 ok = st.blunder_count == 0 and (aid in honored_participants or st.hero_correction_count >= 1 or st.valid_investigations >= 1)
+            elif aid == "gpt":
+                ok = st.blunder_count == 0 and (st.valid_investigations >= 1 or st.hero_correction_count >= 1)
             else:
                 ok = cleared and st.valid_investigations >= 1
 

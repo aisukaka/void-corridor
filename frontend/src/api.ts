@@ -49,6 +49,8 @@ export const api = {
     req<{
       models: ModelsConfig;
       env_key_status: Record<string, boolean>;
+      env_key_masked?: Record<string, string>;
+      env_base_urls?: Record<string, string>;
       default_prompts?: ModelsConfig["studio_prompts"];
       character_growth?: CharacterGrowthState;
       growth_prompt_blocks?: Record<string, string>;
@@ -58,10 +60,26 @@ export const api = {
     req<{
       models: ModelsConfig;
       env_key_status: Record<string, boolean>;
+      env_key_masked?: Record<string, string>;
+      env_base_urls?: Record<string, string>;
       antigravity_status: AntigravityStatus;
     }>("/api/models", {
       method: "PUT",
       body: JSON.stringify(cfg),
+    }),
+  saveModelApiSecrets: (payload: {
+    api_keys?: Record<string, string>;
+    clear_api_keys?: string[];
+    base_urls?: Record<string, string>;
+  }) =>
+    req<{
+      updated_vars: string[];
+      env_key_status: Record<string, boolean>;
+      env_key_masked: Record<string, string>;
+      env_base_urls: Record<string, string>;
+    }>("/api/models/secrets", {
+      method: "PUT",
+      body: JSON.stringify(payload),
     }),
   testModelConnectivity: (payload: {
     target_type: "agent" | "agy_module" | "agy_default";
@@ -72,6 +90,7 @@ export const api = {
     fallback_model?: string;
     default_base_url?: string;
     api_key_env?: string;
+    api_key_override?: string;
     base_url_env?: string;
     agy_model?: string;
     cli_binary?: string;
@@ -85,6 +104,7 @@ export const api = {
     }),
   testAllModelsConnectivity: (payload: {
     models_override?: ModelsConfig;
+    api_keys_override?: Record<string, string>;
     include_agy_default?: boolean;
     timeout_seconds?: number;
   }) =>

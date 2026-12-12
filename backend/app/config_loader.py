@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List
+import os
+import re
+from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
 import yaml
 
@@ -28,6 +30,80 @@ def load_project_env() -> bool:
     if ENV_FILE.exists():
         return bool(load_dotenv(dotenv_path=ENV_FILE, override=True))
     return False
+
+
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+def _format_env_value(val: str) -> str:
+    clean = val.strip().replace("\r", "").replace("\n", "")
+    if any(ch in clean for ch in (" ", "\t", "#", '"', "'")):
+        escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return clean
+
+
+def upsert_env_vars(
+    updates: Dict[str, Optional[str]],
+    env_path: Optional[Path] = None,
+) -> Dict[str, bool]:
+    """
+    Safely updates or removes key=value entries in `.env` while preserving all comments,
+    blank lines, and unrelated variables. Immediately refreshes `os.environ` in-place
+    so changes take effect with zero server restart.
+    """
+    target = env_path or ENV_FILE
+    sanitized: Dict[str, Optional[str]] = {}
+    for raw_k, raw_v in updates.items():
+        k = (raw_k or "").strip()
+        if not _ENV_KEY_RE.match(k):
+            continue
+        if raw_v is None or not str(raw_v).strip():
+            sanitized[k] = None
+        else:
+            sanitized[k] = str(raw_v).strip()
+
+    if not sanitized:
+        return {}
+
+    existing_lines: List[str] = []
+    if target.exists():
+        existing_lines = target.read_text(encoding="utf-8").splitlines()
+
+    seen = set()
+    out_lines: List[str] = []
+    for line in existing_lines:
+        m = _ENV_LINE_RE.match(line)
+        if m and m.group(1) in sanitized:
+            k = m.group(1)
+            seen.add(k)
+            new_val = sanitized[k]
+            if new_val is not None:
+                out_lines.append(f"{k}={_format_env_value(new_val)}")
+            # If None, omit line to clear variable cleanly
+        else:
+            out_lines.append(line)
+
+    for k, new_val in sanitized.items():
+        if k not in seen and new_val is not None:
+            out_lines.append(f"{k}={_format_env_value(new_val)}")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(out_lines).rstrip("\n") + "\n", encoding="utf-8")
+
+    # Immediately sync live process environment (never leaving stale deleted keys in os.environ)
+    applied: Dict[str, bool] = {}
+    for k, new_val in sanitized.items():
+        if new_val is None:
+            os.environ.pop(k, None)
+            applied[k] = False
+        else:
+            os.environ[k] = new_val
+            applied[k] = True
+    if target == ENV_FILE:
+        load_project_env()
+    return applied
 
 
 def ensure_directories() -> None:
@@ -702,8 +778,183 @@ def load_stage_raw_yaml(stage_id: str) -> str:
     raise FileNotFoundError(f"Stage YAML '{stage_id}' not found")
 
 
+# ---------- Narrative pollution defense (single source of truth) ----------
+# Diagnostic / repair-prompt fragments must never leak into narrative fields.
+# These primitives live in config_loader (the lowest layer) so both the
+# screenwriter workbench AND every persistence entry point can reuse them.
+
+_DIAGNOSTIC_MARKERS = (
+    "❌",
+    "⚠️",
+    "请针对你刚生成",
+    "修复以下体检",
+    "沙盒验跑阻断",
+    "沙盒试跑中被异常中断",
+    "以下自定义阶段在沙盒试跑中",
+    "静态规则阻断错误",
+    "【修复验收标准】",
+    "让大师修复",
+    "一键修复",
+    "阻断问题",
+    "体检/沙盒验跑",
+    "重新输出可直接通关",
+    "【你刚刚产出的初稿",
+    "工作台自动闭环质检",
+    "沙盒全轮次实跑",
+)
+
+
+def _is_diagnostic_or_repair_prompt(msg: str) -> bool:
+    text = msg or ""
+    return any(marker in text for marker in _DIAGNOSTIC_MARKERS)
+
+
+# Repair-instruction phrase boundaries used to excise contaminated spans even
+# when they are glued to legitimate narrative WITHOUT sentence punctuation
+# (the ep02_2 incident: '…修复以下体检/沙盒验跑阻断问题 ❌ 核心槽必须锁定…').
+_REPAIR_START_RE = re.compile(
+    r"(请?针对你刚|修复以下|以下体检|静态规则阻断|【修复验收标准】|【你刚刚产出的初稿|"
+    r"让大师修复|一键修复|重新输出可直接通关|工作台自动闭环质检)"
+)
+_REPAIR_END_RE = re.compile(
+    r"(阻断问题|完整剧本草案|可直接通关的?|沙盒验跑|沙盒试跑|沙盒全轮次实跑|体检/沙盒验跑)"
+)
+
+
+def _sanitize_narrative_text(text: str, fallback: str = "") -> str:
+    """Strip accidentally leaked chat/diagnostic log fragments from narrative text.
+
+    Two-stage scrub:
+    1. Sentence-level: drop whole sentences carrying diagnostic markers.
+    2. Sub-sentence: if a contaminated span is glued to clean text without
+       punctuation, excise the whole span from its repair-phrase start to its
+       end (or the next sentence boundary) so clean head/tail text survives.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return fallback
+
+    def _scrub_segment(seg: str) -> str:
+        if not any(m in seg for m in _DIAGNOSTIC_MARKERS):
+            return seg.strip()
+        out = seg
+        # Excise from each repair-phrase start to the nearest span end / boundary
+        while True:
+            m_start = _REPAIR_START_RE.search(out)
+            if not m_start:
+                break
+            start = m_start.start()
+            rest = out[m_start.end():]
+            m_end = _REPAIR_END_RE.search(rest)
+            if m_end:
+                end = m_start.end() + m_end.end()
+            else:
+                m_bound = re.search(r"[。！？；\n]", rest)
+                end = m_start.end() + (m_bound.start() if m_bound else len(rest))
+            out = out[:start] + out[end:]
+        # Drop any leftover fragments still carrying markers (❌/⚠️ lines etc.)
+        pieces = re.split(r"(?<=[。！？；])|(?<=[❌⚠️])", out)
+        kept = [
+            p.strip(" ：:，,。.！!？?、")
+            for p in pieces
+            if p.strip() and not any(m in p for m in _DIAGNOSTIC_MARKERS)
+        ]
+        return "".join(k for k in kept if k).strip()
+
+    cleaned_lines: List[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if s.startswith("❌") or s.startswith("⚠️"):
+            continue
+        if any(marker in s for marker in _DIAGNOSTIC_MARKERS):
+            parts = re.split(r"(?<=[。！？；\n])", s)
+            kept = [_scrub_segment(p) for p in parts if p.strip()]
+            kept = [k for k in kept if k]
+            if kept:
+                cleaned_lines.append("".join(kept).strip())
+            continue
+        cleaned_lines.append(s)
+    result = "\n".join(cleaned_lines).strip()
+    return result or fallback
+
+
+def sanitize_stage_narrative(stage: StageConfig) -> StageConfig:
+    """
+    Defense-in-depth at the persistence boundary: scrub diagnostic/repair prompt
+    fragments from EVERY human-facing narrative field before a stage is saved or
+    exported. Legitimate story text is left untouched; only contaminated sentences
+    are removed. Required fields get a neutral fallback so the YAML stays valid.
+    """
+    stage.title = _sanitize_narrative_text(stage.title, fallback="第1期：未命名试炼")
+    stage.synopsis = _sanitize_narrative_text(stage.synopsis)
+    stage.story_background = _sanitize_narrative_text(stage.story_background)
+    stage.framework_design_notes = _sanitize_narrative_text(stage.framework_design_notes)
+    stage.public_rules = [
+        cleaned
+        for r in stage.public_rules
+        if (cleaned := _sanitize_narrative_text(r))
+    ]
+    stage.forbidden_prop_terms = [
+        cleaned
+        for t in stage.forbidden_prop_terms
+        if (cleaned := _sanitize_narrative_text(t))
+    ]
+    stage.standard_answer.description = _sanitize_narrative_text(
+        stage.standard_answer.description, fallback="完成本关全部核心里程碑并提交终局参数。"
+    )
+    vd = stage.visual_direction
+    vd.art_style = _sanitize_narrative_text(vd.art_style)
+    vd.lighting = _sanitize_narrative_text(vd.lighting)
+    vd.camera_notes = _sanitize_narrative_text(vd.camera_notes)
+    for aid, seat in list(vd.seat_positions.items()):
+        vd.seat_positions[aid] = _sanitize_narrative_text(seat)
+    for prop in stage.scene_props:
+        prop.name = _sanitize_narrative_text(prop.name, fallback="场景道具")
+        prop.location = _sanitize_narrative_text(prop.location)
+        prop.appearance = _sanitize_narrative_text(prop.appearance)
+        prop.interactive_hint = _sanitize_narrative_text(prop.interactive_hint)
+    for hr in stage.hidden_rules:
+        hr.title = _sanitize_narrative_text(hr.title, fallback="隐藏法则")
+        hr.host_hint = _sanitize_narrative_text(hr.host_hint)
+        hr.truth_content = _sanitize_narrative_text(hr.truth_content, fallback="本关存在未明言的隐藏规则。")
+        hr.strategic_value = _sanitize_narrative_text(hr.strategic_value)
+        hr.trigger_keywords = [
+            cleaned
+            for k in hr.trigger_keywords
+            if (cleaned := _sanitize_narrative_text(k))
+        ]
+    for ph in stage.custom_phases:
+        ph.title = _sanitize_narrative_text(ph.title, fallback="自定义阶段")
+        ph.phase_prompt = _sanitize_narrative_text(ph.phase_prompt)
+        ph.choices = [
+            cleaned
+            for c in ph.choices
+            if (cleaned := _sanitize_narrative_text(c))
+        ]
+    for clue in stage.clue_registry.values():
+        clue.title = _sanitize_narrative_text(clue.title, fallback="线索")
+        clue.content = _sanitize_narrative_text(clue.content, fallback="该线索内容缺失，请向主持人求证。")
+    for act in stage.valid_actions_map.values():
+        act.label = _sanitize_narrative_text(act.label, fallback="执行操作")
+        act.prop_appearance = _sanitize_narrative_text(act.prop_appearance)
+        act.result_fact = _sanitize_narrative_text(act.result_fact, fallback="操作已执行，现场状态发生变化。")
+        act.trap_reason = _sanitize_narrative_text(act.trap_reason)
+    for trap in stage.blunder_traps.values():
+        trap.reason = _sanitize_narrative_text(trap.reason, fallback="误触危险机关。")
+    for aid, mission in list(stage.secret_missions.items()):
+        stage.secret_missions[aid] = _sanitize_narrative_text(mission)
+    for spec in stage.secret_mission_rules.values():
+        spec.description = _sanitize_narrative_text(spec.description, fallback="完成个人暗线目标。")
+    for faction in stage.factions.values():
+        faction.name = _sanitize_narrative_text(faction.name, fallback="阵营")
+    return stage
+
+
 def save_stage(stage: StageConfig) -> StageConfig:
     ensure_directories()
+    stage = sanitize_stage_narrative(stage)
     dump = stage.model_dump(mode="json")
     # Keep YAML clean without redundant nested keys
     for cid, c in dump.get("clue_registry", {}).items():

@@ -196,7 +196,7 @@ class EpisodeController:
                     bp.append((act, f"custom_blind_phase:{idx}"))
                 elif ph.phase_type == "private_conclave":
                     for _ in range(max(1, ph.turns)):
-                        bp.append((act, "pact_exchange"))
+                        bp.append((act, f"custom_conclave:{idx}"))
                 elif ph.phase_type == "rule_mutation":
                     bp.append((act, f"custom_rule_mutation:{idx}"))
                 elif ph.phase_type == "host_reveal":
@@ -631,6 +631,12 @@ class EpisodeController:
         elif kind.startswith("custom_blind_phase:"):
             idx = int(kind.split(":")[1])
             self._execute_custom_blind_phase(act, self.stage.custom_phases[idx])
+
+        elif kind.startswith("custom_conclave:"):
+            idx = int(kind.split(":")[1])
+            ph = self.stage.custom_phases[idx]
+            self._execute_pact_exchange(act)
+            self._record_phase_audit(ph, "executed", "暗室 1v1 密谋与契约谈判完成")
 
         elif kind == "pact_exchange":
             self._execute_pact_exchange(act)
